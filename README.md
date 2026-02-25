@@ -1,1 +1,157 @@
 # go-json-crdt
+
+A Go implementation of the [JSON CRDT specification](https://jsonjoy.com/specs/json-crdt) and the [JSON CRDT Patch specification](https://jsonjoy.com/specs/json-crdt-patch). This library enables collaborative, conflict-free editing of JSON-like documents by multiple peers without requiring coordination.
+
+## Features
+
+- Full JSON CRDT node type support: `con`, `val`, `obj`, `vec`, `str`, `bin`, `arr`
+- Conflict-free merging using Last-Write-Wins (LWW) for registers/objects and RGA for sequences
+- Atomic patch application with automatic rollback on failure
+- Idempotent patch application — applying the same patch multiple times is safe
+- High-level `Document` API and a lower-level `Model` API for advanced use
+- Document forking for independent editing and later merging
+- UTF-16 aware string operations (matching the spec)
+
+## Installation
+
+```bash
+go get github.com/robertjndw/go-json-crdt
+```
+
+## Concepts
+
+### Logical Timestamps (ID)
+
+Every node and operation is identified by a logical timestamp — a pair of `(SessionID, Seq)`. Session IDs must be `≥ 0x10000` (65536); lower values are reserved.
+
+```go
+id := crdt.NewID(0x10000, 1) // session 65536, sequence 1
+```
+
+### Node Types
+
+| Type | Description | Conflict Resolution |
+|---|---|---|
+| `con` | Immutable constant value | — |
+| `val` | Mutable single value (register) | Last-Write-Wins |
+| `obj` | JSON object (string-keyed map) | Last-Write-Wins per key |
+| `vec` | Fixed-length vector (integer-keyed map) | Last-Write-Wins per index |
+| `str` | Collaborative UTF-16 string | RGA |
+| `bin` | Collaborative binary data | RGA |
+| `arr` | Collaborative array | RGA |
+
+### Patches
+
+A `Patch` is the atomic unit of change. It contains one or more `Operation`s and is applied all-or-nothing. Operations are automatically assigned logical timestamps from a `Clock`.
+
+## Usage
+
+### Document API (recommended)
+
+```go
+package main
+
+import (
+    "fmt"
+    crdt "github.com/robertjndw/go-json-crdt"
+)
+
+func main() {
+    // Create a new document with a unique session ID
+    doc := crdt.NewDocument(0x10000)
+
+    // --- Simple values ---
+
+    // Set the root to a constant JSON value
+    doc.SetRoot(42.0)
+    fmt.Println(doc.View()) // 42
+
+    // --- Objects ---
+
+    // Create an object and make it the document root
+    objID, _, _ := doc.SetRootObj()
+
+    // Set keys on the object
+    doc.ObjSet(objID, "name", "Alice")
+    doc.ObjSet(objID, "age", 30.0)
+    doc.ObjDelete(objID, "age")
+
+    fmt.Println(doc.View()) // map[name:Alice]
+
+    // --- Strings (collaborative, RGA) ---
+
+    strID, _, _ := doc.SetRootStr()
+    doc.StrInsert(strID, strID, "Hello") // insert at beginning (ref = str node itself)
+    doc.StrInsert(strID, strID, ", world!")
+
+    fmt.Println(doc.View()) // Hello, world!
+
+    // --- Arrays ---
+
+    arrID, _, _ := doc.SetRootArr()
+    conID, _, _ := doc.CreateCon("item1")
+    doc.ArrInsert(arrID, arrID, []crdt.ID{conID}) // insert at beginning
+
+    // --- Forking & merging patches ---
+
+    peer := doc.Fork(0x20000) // independent copy with a new session ID
+    patch, _ := peer.ObjSet(objID, "role", "admin")
+    doc.ApplyPatch(patch) // merge peer's change back
+}
+```
+
+### Document API Reference
+
+| Method | Description |
+|---|---|
+| `NewDocument(sessionID)` | Create a new empty document |
+| `SetRoot(value)` | Set a constant JSON value as the root |
+| `SetRootObj()` | Create an object node and set it as root |
+| `SetRootArr()` | Create an array node and set it as root |
+| `SetRootStr()` | Create a string node and set it as root |
+| `ObjSet(objID, key, value)` | Set an object key to a constant value |
+| `ObjSetNode(objID, key, nodeID)` | Set an object key to an existing node |
+| `ObjDelete(objID, key)` | Delete a key from an object |
+| `CreateObj()` | Create a standalone object node |
+| `CreateStr()` | Create a standalone string node |
+| `CreateArr()` | Create a standalone array node |
+| `CreateCon(value)` | Create a standalone constant node |
+| `StrInsert(strID, ref, text)` | Insert text after `ref` in a string |
+| `StrDelete(strID, spans)` | Delete character spans from a string |
+| `ArrInsert(arrID, ref, nodeIDs)` | Insert nodes after `ref` in an array |
+| `ArrDelete(arrID, spans)` | Delete element spans from an array |
+| `Fork(newSessionID)` | Fork the document into an independent copy |
+| `ApplyPatch(patch)` | Apply a patch received from another peer |
+| `View()` | Return the current JSON-like state |
+| `Model()` | Access the underlying `Model` for low-level operations |
+
+### Low-level Model API
+
+The `Model` type provides direct access to the CRDT internals, useful when building custom patch structures.
+
+```go
+m := crdt.NewModel(0x10000)
+
+patch := crdt.NewPatchFromClock(m.Clock, []crdt.Operation{
+    crdt.NewConOp("hello"),
+    crdt.InsValOp(crdt.ZeroID, m.Clock.CurrentID()),
+})
+
+if err := m.Apply(patch); err != nil {
+    // patch was rolled back automatically
+    log.Fatal(err)
+}
+
+fmt.Println(m.View()) // hello
+```
+
+## Specifications
+
+- [JSON CRDT Specification](https://jsonjoy.com/specs/json-crdt)
+- [JSON CRDT Patch Specification](https://jsonjoy.com/specs/json-crdt-patch)
+
+## Running Tests
+
+```bash
+go test ./...
+```
