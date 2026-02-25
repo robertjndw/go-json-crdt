@@ -265,6 +265,26 @@ func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 	return patch, nil
 }
 
+// ArrUpdate updates an existing array element identified by ref.
+// ref must be the element ID inside the array RGA sequence.
+func (d *Document) ArrUpdate(arrID ID, ref ID, valueID ID) (*Patch, error) {
+	n := d.model.Index.Get(arrID)
+	if n == nil {
+		return nil, fmt.Errorf("arr node %s not found", arrID.String())
+	}
+	if _, ok := n.(*ArrNode); !ok {
+		return nil, fmt.Errorf("node %s is not an arr node", arrID.String())
+	}
+
+	clock := d.model.Clock
+	updOp := UpdArrOp(arrID, ref, valueID)
+	patch := NewPatchFromClock(clock, []Operation{updOp})
+	if err := d.model.Apply(patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
 // ArrDelete deletes elements from an array node.
 func (d *Document) ArrDelete(arrID ID, spans []IDSpan) (*Patch, error) {
 	n := d.model.Index.Get(arrID)

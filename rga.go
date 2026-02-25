@@ -111,6 +111,9 @@ func (s arrChunkInfo) getSpan() int { return s.c.Span }
 // Returns the index at which to insert the new chunk in the chunks slice.
 func rgaFindInsertPos[T any](nodeID ID, chunks *[]*RGAChunk[T], ref ID, elemID ID) int {
 	if len(*chunks) == 0 {
+		if !ref.Equal(nodeID) {
+			return -1
+		}
 		return 0
 	}
 
@@ -135,8 +138,8 @@ func rgaFindInsertPos[T any](nodeID ID, chunks *[]*RGAChunk[T], ref ID, elemID I
 			}
 		}
 		if !found {
-			// ref not found, insert at end
-			return len(*chunks)
+			// ref not found, insertion fails
+			return -1
 		}
 	}
 

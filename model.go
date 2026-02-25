@@ -93,6 +93,8 @@ func (m *Model) applyOp(op *Operation) error {
 		return m.applyInsBin(op)
 	case OpInsArr:
 		return m.applyInsArr(op)
+	case OpUpdArr:
+		return m.applyUpdArr(op)
 	case OpDel:
 		return m.applyDel(op)
 	case OpNop:
@@ -307,6 +309,40 @@ func (m *Model) applyInsArr(op *Operation) error {
 	return nil
 }
 
+func (m *Model) applyUpdArr(op *Operation) error {
+	n := m.Index.Get(op.Node)
+	if n == nil {
+		return nil
+	}
+	arrNode, ok := n.(*ArrNode)
+	if !ok {
+		return nil
+	}
+	if !op.UpdArrID.GreaterThan(arrNode.ID) {
+		return nil
+	}
+	if m.Index.Get(op.UpdArrID) == nil {
+		return nil
+	}
+
+	for _, chunk := range arrNode.Chunks {
+		if chunk.IsDeleted {
+			continue
+		}
+		if !chunk.containsID(op.Ref) {
+			continue
+		}
+		offset := int(op.Ref.Seq - chunk.ID.Seq)
+		if offset < 0 || offset >= len(chunk.Data) {
+			return nil
+		}
+		chunk.Data[offset] = op.UpdArrID
+		return nil
+	}
+
+	return nil
+}
+
 func (m *Model) applyDel(op *Operation) error {
 	n := m.Index.Get(op.Node)
 	if n == nil {
@@ -354,6 +390,8 @@ func opName(op OpType) string {
 		return "ins_bin"
 	case OpInsArr:
 		return "ins_arr"
+	case OpUpdArr:
+		return "upd_arr"
 	case OpDel:
 		return "del"
 	case OpNop:

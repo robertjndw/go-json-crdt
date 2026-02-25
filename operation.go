@@ -19,7 +19,7 @@ const (
 	OpInsStr               // 12
 	OpInsBin               // 13
 	OpInsArr               // 14
-	_                      // 15 (reserved)
+	OpUpdArr               // 15
 	OpDel                  // 16
 	OpNop                  // 17
 )
@@ -34,6 +34,7 @@ const (
 //   - ins_str: ID, Node, Ref, StrData
 //   - ins_bin: ID, Node, Ref, BinData
 //   - ins_arr: ID, Node, Ref, ArrData
+//   - upd_arr: ID, Node, Ref, UpdArrID
 //   - del: ID, Node, Spans
 //   - nop: ID, NopLen
 type Operation struct {
@@ -50,6 +51,7 @@ type Operation struct {
 	StrData    string      // For ins_str: text to insert
 	BinData    []byte      // For ins_bin: binary data to insert
 	ArrData    []ID        // For ins_arr: element references to insert
+	UpdArrID   ID          // For upd_arr: new value reference for a specific arr element
 	Spans      []IDSpan    // For del: ranges to delete
 	NopLen     int         // For nop: number of ticks to skip
 }
@@ -75,6 +77,8 @@ func (op *Operation) Span() int {
 		return len(op.BinData)
 	case OpInsArr:
 		return len(op.ArrData)
+	case OpUpdArr:
+		return 1
 	case OpNop:
 		if op.NopLen > 0 {
 			return op.NopLen
@@ -148,6 +152,11 @@ func InsBinOp(node ID, ref ID, data []byte) Operation {
 // InsArrOp creates an ins_arr operation.
 func InsArrOp(node ID, ref ID, data []ID) Operation {
 	return Operation{Op: OpInsArr, Node: node, Ref: ref, ArrData: data}
+}
+
+// UpdArrOp creates an upd_arr operation.
+func UpdArrOp(node ID, ref ID, value ID) Operation {
+	return Operation{Op: OpUpdArr, Node: node, Ref: ref, UpdArrID: value}
 }
 
 // DelOp creates a del operation.

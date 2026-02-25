@@ -6,9 +6,11 @@ A Go implementation of the [JSON CRDT specification](https://jsonjoy.com/specs/j
 
 - Full JSON CRDT node type support: `con`, `val`, `obj`, `vec`, `str`, `bin`, `arr`
 - Conflict-free merging using Last-Write-Wins (LWW) for registers/objects and RGA for sequences
+- Array element updates via `upd_arr` (in-place reference updates)
 - Atomic patch application with automatic rollback on failure
 - Idempotent patch application — applying the same patch multiple times is safe
 - High-level `Document` API and a lower-level `Model` API for advanced use
+- Compact and binary patch codecs for patch transport
 - Document forking for independent editing and later merging
 - UTF-16 aware string operations (matching the spec)
 
@@ -119,11 +121,23 @@ func main() {
 | `StrInsert(strID, ref, text)` | Insert text after `ref` in a string |
 | `StrDelete(strID, spans)` | Delete character spans from a string |
 | `ArrInsert(arrID, ref, nodeIDs)` | Insert nodes after `ref` in an array |
+| `ArrUpdate(arrID, ref, valueID)` | Update an existing array element by element ID |
 | `ArrDelete(arrID, spans)` | Delete element spans from an array |
 | `Fork(newSessionID)` | Fork the document into an independent copy |
 | `ApplyPatch(patch)` | Apply a patch received from another peer |
 | `View()` | Return the current JSON-like state |
 | `Model()` | Access the underlying `Model` for low-level operations |
+
+### Patch Codec API
+
+| Function | Description |
+|---|---|
+| `EncodePatchCompact(patch)` | Encode patch to compact JSON-like array form |
+| `DecodePatchCompact(data)` | Decode compact JSON-like array form to `Patch` |
+| `MarshalPatchCompact(patch)` | JSON-serialize compact patch representation |
+| `UnmarshalPatchCompact(data)` | Parse compact JSON bytes into `Patch` |
+| `EncodePatchBinary(patch)` | Encode patch to compressed binary format |
+| `DecodePatchBinary(data)` | Decode compressed binary format into `Patch` |
 
 ### Low-level Model API
 
