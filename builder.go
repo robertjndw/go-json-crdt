@@ -1,0 +1,232 @@
+package crdt
+
+// PatchBuilder provides an ergonomic API for constructing JSON CRDT patches.
+// It wraps a Clock and accumulates operations, automatically assigning IDs
+// and advancing the clock as operations are added.
+//
+// Usage:
+//
+//	b := NewPatchBuilder(clock)
+//	objID := b.Obj()
+//	conID := b.Con("hello")
+//	b.SetObj(objID, []ObjEntry{{Key: "greeting", Value: conID}})
+//	b.SetVal(ZeroID, objID)
+//	patch := b.Flush()
+type PatchBuilder struct {
+	startID ID
+	clock   *Clock
+	ops     []Operation
+}
+
+// NewPatchBuilder creates a new PatchBuilder that uses the given clock to
+// generate operation IDs. The clock is advanced as operations are added.
+func NewPatchBuilder(clock *Clock) *PatchBuilder {
+	return &PatchBuilder{
+		startID: clock.CurrentID(),
+		clock:   clock,
+	}
+}
+
+// Len returns the number of operations accumulated so far.
+func (b *PatchBuilder) Len() int {
+	return len(b.ops)
+}
+
+// nextID advances the clock by span ticks and returns the starting ID.
+func (b *PatchBuilder) nextID(span int) ID {
+	return b.clock.Advance(uint64(span))
+}
+
+// --- new operations ---
+
+// Con creates a new constant node with the given value.
+// Returns the ID of the new con node.
+func (b *PatchBuilder) Con(value interface{}) ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewCon, ID: id, Value: value})
+	return id
+}
+
+// Val creates a new LWW-Value node.
+// Returns the ID of the new val node.
+func (b *PatchBuilder) Val() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewVal, ID: id})
+	return id
+}
+
+// Obj creates a new LWW-Object node.
+// Returns the ID of the new obj node.
+func (b *PatchBuilder) Obj() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewObj, ID: id})
+	return id
+}
+
+// Vec creates a new LWW-Vector node.
+// Returns the ID of the new vec node.
+func (b *PatchBuilder) Vec() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewVec, ID: id})
+	return id
+}
+
+// Str creates a new RGA-String node.
+// Returns the ID of the new str node.
+func (b *PatchBuilder) Str() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewStr, ID: id})
+	return id
+}
+
+// Bin creates a new RGA-Binary node.
+// Returns the ID of the new bin node.
+func (b *PatchBuilder) Bin() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewBin, ID: id})
+	return id
+}
+
+// Arr creates a new RGA-Array node.
+// Returns the ID of the new arr node.
+func (b *PatchBuilder) Arr() ID {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpNewArr, ID: id})
+	return id
+}
+
+// --- ins operations ---
+
+// SetVal updates the value of a val node (LWW semantics).
+// node is the target val node ID, value is the new value reference.
+func (b *PatchBuilder) SetVal(node ID, value ID) {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpInsVal, ID: id, Node: node, InsValID: value})
+}
+
+// SetObj inserts or updates key-value pairs in an obj node.
+func (b *PatchBuilder) SetObj(node ID, entries []ObjEntry) {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpInsObj, ID: id, Node: node, ObjEntries: entries})
+}
+
+// SetVec inserts or updates index-value pairs in a vec node.
+func (b *PatchBuilder) SetVec(node ID, entries []VecEntry) {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpInsVec, ID: id, Node: node, VecEntries: entries})
+}
+
+// InsStr inserts text into a str node after the given reference.
+// Returns the ID of the first inserted character.
+func (b *PatchBuilder) InsStr(node ID, ref ID, data string) ID {
+	span := utf16Len(data)
+	if span == 0 {
+		span = 1
+	}
+	id := b.nextID(span)
+	b.ops = append(b.ops, Operation{Op: OpInsStr, ID: id, Node: node, Ref: ref, StrData: data})
+	return id
+}
+
+// InsBin inserts binary data into a bin node after the given reference.
+// Returns the ID of the first inserted byte.
+func (b *PatchBuilder) InsBin(node ID, ref ID, data []byte) ID {
+	span := len(data)
+	if span == 0 {
+		span = 1
+	}
+	id := b.nextID(span)
+	b.ops = append(b.ops, Operation{Op: OpInsBin, ID: id, Node: node, Ref: ref, BinData: data})
+	return id
+}
+
+// InsArr inserts element references into an arr node after the given reference.
+// Returns the ID of the first inserted element.
+func (b *PatchBuilder) InsArr(node ID, ref ID, data []ID) ID {
+	span := len(data)
+	if span == 0 {
+		span = 1
+	}
+	id := b.nextID(span)
+	b.ops = append(b.ops, Operation{Op: OpInsArr, ID: id, Node: node, Ref: ref, ArrData: data})
+	return id
+}
+
+// UpdArr updates an existing array element in-place.
+func (b *PatchBuilder) UpdArr(node ID, ref ID, value ID) {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpUpdArr, ID: id, Node: node, Ref: ref, UpdArrID: value})
+}
+
+// Del deletes elements from an RGA node (str, bin, or arr).
+func (b *PatchBuilder) Del(node ID, spans []IDSpan) {
+	id := b.nextID(1)
+	b.ops = append(b.ops, Operation{Op: OpDel, ID: id, Node: node, Spans: spans})
+}
+
+// Nop advances the clock without performing any operation.
+func (b *PatchBuilder) Nop(length int) {
+	if length < 1 {
+		length = 1
+	}
+	id := b.nextID(length)
+	b.ops = append(b.ops, Operation{Op: OpNop, ID: id, NopLen: length})
+}
+
+// --- convenience methods ---
+
+// JSON recursively encodes a Go value as CRDT nodes.
+// Supported types: map[string]interface{} -> obj, []interface{} -> arr,
+// all other types -> con.
+// Returns the ID of the top-level node created.
+func (b *PatchBuilder) JSON(value interface{}) ID {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		objID := b.Obj()
+		entries := make([]ObjEntry, 0, len(v))
+		for key, val := range v {
+			childID := b.JSON(val)
+			entries = append(entries, ObjEntry{Key: key, Value: childID})
+		}
+		if len(entries) > 0 {
+			b.SetObj(objID, entries)
+		}
+		return objID
+	case []interface{}:
+		arrID := b.Arr()
+		elemIDs := make([]ID, 0, len(v))
+		for _, item := range v {
+			childID := b.JSON(item)
+			elemIDs = append(elemIDs, childID)
+		}
+		if len(elemIDs) > 0 {
+			b.InsArr(arrID, arrID, elemIDs)
+		}
+		return arrID
+	default:
+		return b.Con(value)
+	}
+}
+
+// Root is a convenience that creates a node from a JSON value and sets it
+// as the document root value. Returns the ID of the created node.
+func (b *PatchBuilder) Root(value interface{}) ID {
+	nodeID := b.JSON(value)
+	b.SetVal(ZeroID, nodeID)
+	return nodeID
+}
+
+// Flush returns the accumulated patch and resets the builder for the next batch.
+// Returns nil if no operations were accumulated.
+func (b *PatchBuilder) Flush() *Patch {
+	if len(b.ops) == 0 {
+		return nil
+	}
+	p := &Patch{
+		ID:  b.startID,
+		Ops: b.ops,
+	}
+	b.ops = nil
+	b.startID = b.clock.CurrentID()
+	return p
+}

@@ -152,6 +152,462 @@ func DecodePatchBinary(data []byte) (*Patch, error) {
 	return UnmarshalPatchCompact(payload)
 }
 
+// --- Verbose Patch Codec ---
+// The verbose format uses human-readable JSON objects with named fields.
+
+// opNames maps OpType to the verbose string name used in encoding.
+var opNames = map[OpType]string{
+	OpNewCon: "new_con",
+	OpNewVal: "new_val",
+	OpNewObj: "new_obj",
+	OpNewVec: "new_vec",
+	OpNewStr: "new_str",
+	OpNewBin: "new_bin",
+	OpNewArr: "new_arr",
+	OpInsVal: "ins_val",
+	OpInsObj: "ins_obj",
+	OpInsVec: "ins_vec",
+	OpInsStr: "ins_str",
+	OpInsBin: "ins_bin",
+	OpInsArr: "ins_arr",
+	OpUpdArr: "upd_arr",
+	OpDel:    "del",
+	OpNop:    "nop",
+}
+
+// opFromName maps verbose string name back to OpType.
+var opFromName = map[string]OpType{
+	"new_con": OpNewCon,
+	"new_val": OpNewVal,
+	"new_obj": OpNewObj,
+	"new_vec": OpNewVec,
+	"new_str": OpNewStr,
+	"new_bin": OpNewBin,
+	"new_arr": OpNewArr,
+	"ins_val": OpInsVal,
+	"ins_obj": OpInsObj,
+	"ins_vec": OpInsVec,
+	"ins_str": OpInsStr,
+	"ins_bin": OpInsBin,
+	"ins_arr": OpInsArr,
+	"upd_arr": OpUpdArr,
+	"del":     OpDel,
+	"nop":     OpNop,
+}
+
+// EncodePatchVerbose encodes a patch into a human-readable JSON structure.
+//
+// Format:
+//
+//	{
+//	  "id": [sid, seq],
+//	  "ops": [
+//	    {"op": "new_con", "value": 42},
+//	    {"op": "ins_val", "obj": [sid, seq], "value": [sid, seq]},
+//	    ...
+//	  ]
+//	}
+func EncodePatchVerbose(patch *Patch) (map[string]interface{}, error) {
+	if patch == nil {
+		return nil, fmt.Errorf("patch is nil")
+	}
+
+	ops := make([]interface{}, 0, len(patch.Ops))
+	for _, op := range patch.Ops {
+		encoded, err := encodeVerboseOp(op)
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, encoded)
+	}
+
+	result := map[string]interface{}{
+		"id":  encodeVerboseID(patch.ID),
+		"ops": ops,
+	}
+	if patch.Meta != nil {
+		result["meta"] = patch.Meta
+	}
+	return result, nil
+}
+
+// DecodePatchVerbose decodes a verbose JSON patch structure into a Patch.
+func DecodePatchVerbose(data map[string]interface{}) (*Patch, error) {
+	idRaw, ok := data["id"]
+	if !ok {
+		return nil, fmt.Errorf("missing 'id' field")
+	}
+	patchID, err := decodeVerboseID(idRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid patch id: %w", err)
+	}
+
+	opsRaw, ok := data["ops"]
+	if !ok {
+		return nil, fmt.Errorf("missing 'ops' field")
+	}
+	opsArr, ok := opsRaw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("'ops' must be an array")
+	}
+
+	ops := make([]Operation, 0, len(opsArr))
+	for i, raw := range opsArr {
+		opMap, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("op %d must be an object", i)
+		}
+		op, err := decodeVerboseOp(opMap)
+		if err != nil {
+			return nil, fmt.Errorf("decode op %d: %w", i, err)
+		}
+		ops = append(ops, op)
+	}
+
+	patch := NewPatch(patchID, ops)
+	if meta, ok := data["meta"]; ok {
+		patch.Meta = meta
+	}
+	return patch, nil
+}
+
+// MarshalPatchVerbose serializes a patch to verbose JSON bytes.
+func MarshalPatchVerbose(patch *Patch) ([]byte, error) {
+	verbose, err := EncodePatchVerbose(patch)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(verbose)
+}
+
+// UnmarshalPatchVerbose deserializes verbose JSON bytes into a Patch.
+func UnmarshalPatchVerbose(data []byte) (*Patch, error) {
+	var verbose map[string]interface{}
+	if err := json.Unmarshal(data, &verbose); err != nil {
+		return nil, err
+	}
+	return DecodePatchVerbose(verbose)
+}
+
+func encodeVerboseID(id ID) []interface{} {
+	return []interface{}{id.SessionID, id.Seq}
+}
+
+func decodeVerboseID(v interface{}) (ID, error) {
+	arr, ok := v.([]interface{})
+	if !ok || len(arr) != 2 {
+		return ZeroID, fmt.Errorf("ID must be [sid, seq]")
+	}
+	sid, err := asUint64(arr[0])
+	if err != nil {
+		return ZeroID, err
+	}
+	seq, err := asUint64(arr[1])
+	if err != nil {
+		return ZeroID, err
+	}
+	return NewID(sid, seq), nil
+}
+
+func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
+	name, ok := opNames[op.Op]
+	if !ok {
+		return nil, fmt.Errorf("unsupported op type %d", op.Op)
+	}
+	result := map[string]interface{}{
+		"op": name,
+	}
+
+	switch op.Op {
+	case OpNewCon:
+		if _, ok := op.Value.(Undefined); ok {
+			// undefined: no value field
+		} else if idValue, ok := op.Value.(ID); ok {
+			result["timestamp"] = encodeVerboseID(idValue)
+		} else if b, ok := op.Value.([]byte); ok {
+			result["value"] = base64.StdEncoding.EncodeToString(b)
+			result["encoding"] = "base64"
+		} else {
+			result["value"] = op.Value
+		}
+	case OpNewVal, OpNewObj, OpNewVec, OpNewStr, OpNewBin, OpNewArr:
+		// no extra fields
+	case OpInsVal:
+		result["obj"] = encodeVerboseID(op.Node)
+		result["value"] = encodeVerboseID(op.InsValID)
+	case OpInsObj:
+		result["obj"] = encodeVerboseID(op.Node)
+		tuples := make([]interface{}, 0, len(op.ObjEntries))
+		for _, e := range op.ObjEntries {
+			tuples = append(tuples, []interface{}{e.Key, encodeVerboseID(e.Value)})
+		}
+		result["value"] = tuples
+	case OpInsVec:
+		result["obj"] = encodeVerboseID(op.Node)
+		tuples := make([]interface{}, 0, len(op.VecEntries))
+		for _, e := range op.VecEntries {
+			tuples = append(tuples, []interface{}{e.Index, encodeVerboseID(e.Value)})
+		}
+		result["value"] = tuples
+	case OpInsStr:
+		result["obj"] = encodeVerboseID(op.Node)
+		result["after"] = encodeVerboseID(op.Ref)
+		result["value"] = op.StrData
+	case OpInsBin:
+		result["obj"] = encodeVerboseID(op.Node)
+		result["after"] = encodeVerboseID(op.Ref)
+		result["value"] = base64.StdEncoding.EncodeToString(op.BinData)
+	case OpInsArr:
+		result["obj"] = encodeVerboseID(op.Node)
+		result["after"] = encodeVerboseID(op.Ref)
+		elements := make([]interface{}, 0, len(op.ArrData))
+		for _, id := range op.ArrData {
+			elements = append(elements, encodeVerboseID(id))
+		}
+		result["value"] = elements
+	case OpUpdArr:
+		result["obj"] = encodeVerboseID(op.Node)
+		result["ref"] = encodeVerboseID(op.Ref)
+		result["value"] = encodeVerboseID(op.UpdArrID)
+	case OpDel:
+		result["obj"] = encodeVerboseID(op.Node)
+		spans := make([]interface{}, 0, len(op.Spans))
+		for _, s := range op.Spans {
+			spans = append(spans, []interface{}{encodeVerboseID(s.ID), s.Length})
+		}
+		result["what"] = spans
+	case OpNop:
+		if op.NopLen > 1 {
+			result["len"] = op.NopLen
+		}
+	}
+
+	return result, nil
+}
+
+func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
+	nameRaw, ok := obj["op"]
+	if !ok {
+		return Operation{}, fmt.Errorf("missing 'op' field")
+	}
+	name, ok := nameRaw.(string)
+	if !ok {
+		return Operation{}, fmt.Errorf("'op' must be a string")
+	}
+	opType, ok := opFromName[name]
+	if !ok {
+		return Operation{}, fmt.Errorf("unknown op: %s", name)
+	}
+
+	switch opType {
+	case OpNewCon:
+		if ts, ok := obj["timestamp"]; ok {
+			id, err := decodeVerboseID(ts)
+			if err != nil {
+				return Operation{}, err
+			}
+			return NewConOp(id), nil
+		}
+		val, hasVal := obj["value"]
+		if !hasVal {
+			return NewConOp(Undefined{}), nil
+		}
+		// Handle base64-encoded binary
+		if enc, ok := obj["encoding"]; ok {
+			if encStr, ok := enc.(string); ok && encStr == "base64" {
+				if s, ok := val.(string); ok {
+					decoded, err := base64.StdEncoding.DecodeString(s)
+					if err != nil {
+						return Operation{}, err
+					}
+					return NewConOp(decoded), nil
+				}
+			}
+		}
+		return NewConOp(val), nil
+	case OpNewVal:
+		return NewValOp(), nil
+	case OpNewObj:
+		return NewObjOp(), nil
+	case OpNewVec:
+		return NewVecOp(), nil
+	case OpNewStr:
+		return NewStrOp(), nil
+	case OpNewBin:
+		return NewBinOp(), nil
+	case OpNewArr:
+		return NewArrOp(), nil
+	case OpInsVal:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_val obj: %w", err)
+		}
+		val, err := decodeVerboseID(obj["value"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_val value: %w", err)
+		}
+		return InsValOp(node, val), nil
+	case OpInsObj:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_obj obj: %w", err)
+		}
+		rawTuples, ok := obj["value"].([]interface{})
+		if !ok {
+			return Operation{}, fmt.Errorf("ins_obj value must be array")
+		}
+		entries := make([]ObjEntry, 0, len(rawTuples))
+		for _, item := range rawTuples {
+			tuple, ok := item.([]interface{})
+			if !ok || len(tuple) != 2 {
+				return Operation{}, fmt.Errorf("invalid ins_obj tuple")
+			}
+			key, ok := tuple[0].(string)
+			if !ok {
+				return Operation{}, fmt.Errorf("ins_obj key must be string")
+			}
+			value, err := decodeVerboseID(tuple[1])
+			if err != nil {
+				return Operation{}, err
+			}
+			entries = append(entries, ObjEntry{Key: key, Value: value})
+		}
+		return InsObjOp(node, entries), nil
+	case OpInsVec:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_vec obj: %w", err)
+		}
+		rawTuples, ok := obj["value"].([]interface{})
+		if !ok {
+			return Operation{}, fmt.Errorf("ins_vec value must be array")
+		}
+		entries := make([]VecEntry, 0, len(rawTuples))
+		for _, item := range rawTuples {
+			tuple, ok := item.([]interface{})
+			if !ok || len(tuple) != 2 {
+				return Operation{}, fmt.Errorf("invalid ins_vec tuple")
+			}
+			idx, err := asInt(tuple[0])
+			if err != nil {
+				return Operation{}, err
+			}
+			value, err := decodeVerboseID(tuple[1])
+			if err != nil {
+				return Operation{}, err
+			}
+			entries = append(entries, VecEntry{Index: idx, Value: value})
+		}
+		return InsVecOp(node, entries), nil
+	case OpInsStr:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_str obj: %w", err)
+		}
+		ref, err := decodeVerboseID(obj["after"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_str after: %w", err)
+		}
+		data, ok := obj["value"].(string)
+		if !ok {
+			return Operation{}, fmt.Errorf("ins_str value must be string")
+		}
+		return InsStrOp(node, ref, data), nil
+	case OpInsBin:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_bin obj: %w", err)
+		}
+		ref, err := decodeVerboseID(obj["after"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_bin after: %w", err)
+		}
+		b64, ok := obj["value"].(string)
+		if !ok {
+			return Operation{}, fmt.Errorf("ins_bin value must be base64 string")
+		}
+		buf, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return Operation{}, err
+		}
+		return InsBinOp(node, ref, buf), nil
+	case OpInsArr:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_arr obj: %w", err)
+		}
+		ref, err := decodeVerboseID(obj["after"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("ins_arr after: %w", err)
+		}
+		rawElems, ok := obj["value"].([]interface{})
+		if !ok {
+			return Operation{}, fmt.Errorf("ins_arr value must be array")
+		}
+		ids := make([]ID, 0, len(rawElems))
+		for _, item := range rawElems {
+			id, err := decodeVerboseID(item)
+			if err != nil {
+				return Operation{}, err
+			}
+			ids = append(ids, id)
+		}
+		return InsArrOp(node, ref, ids), nil
+	case OpUpdArr:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("upd_arr obj: %w", err)
+		}
+		ref, err := decodeVerboseID(obj["ref"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("upd_arr ref: %w", err)
+		}
+		val, err := decodeVerboseID(obj["value"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("upd_arr value: %w", err)
+		}
+		return UpdArrOp(node, ref, val), nil
+	case OpDel:
+		node, err := decodeVerboseID(obj["obj"])
+		if err != nil {
+			return Operation{}, fmt.Errorf("del obj: %w", err)
+		}
+		rawSpans, ok := obj["what"].([]interface{})
+		if !ok {
+			return Operation{}, fmt.Errorf("del what must be array")
+		}
+		spans := make([]IDSpan, 0, len(rawSpans))
+		for _, item := range rawSpans {
+			tuple, ok := item.([]interface{})
+			if !ok || len(tuple) != 2 {
+				return Operation{}, fmt.Errorf("invalid del span")
+			}
+			id, err := decodeVerboseID(tuple[0])
+			if err != nil {
+				return Operation{}, err
+			}
+			length, err := asInt(tuple[1])
+			if err != nil {
+				return Operation{}, err
+			}
+			spans = append(spans, IDSpan{ID: id, Length: length})
+		}
+		return DelOp(node, spans), nil
+	case OpNop:
+		length := 1
+		if l, ok := obj["len"]; ok {
+			n, err := asInt(l)
+			if err != nil {
+				return Operation{}, err
+			}
+			length = n
+		}
+		return NopOp(length), nil
+	default:
+		return Operation{}, fmt.Errorf("unhandled op: %s", name)
+	}
+}
+
 func encodeCompactOp(baseSID uint64, op Operation) ([]interface{}, error) {
 	switch op.Op {
 	case OpNewCon:

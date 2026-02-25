@@ -9,6 +9,12 @@ import "fmt"
 // Session IDs below this value are reserved for internal use.
 const MinSessionID = 0x10000 // 65536
 
+// Reserved session IDs for internal use.
+const (
+	SessionSystem uint64 = 0 // Used for ORIGIN / root node
+	SessionServer uint64 = 1 // Used in centralized server mode
+)
+
 // ID represents a logical timestamp, which is a globally unique identifier
 // composed of a session ID and a sequence counter. Logical timestamps are
 // used to identify CRDT nodes, order concurrent edits, and timestamp metadata.
@@ -125,4 +131,66 @@ func (c *Clock) Observe(id ID) {
 // CurrentID returns the current ID without advancing the clock.
 func (c *Clock) CurrentID() ID {
 	return ID{SessionID: c.SessionID, Seq: c.Seq}
+}
+
+// NewServerClock creates a clock for centralized server mode.
+// Server clocks use SessionServer (1) as SID, which is below MinSessionID.
+func NewServerClock(startTime uint64) *Clock {
+	if startTime == 0 {
+		startTime = 1
+	}
+	return &Clock{
+		SessionID: SessionServer,
+		Seq:       startTime,
+	}
+}
+
+// ClockVector extends Clock with peer tracking for multi-peer scenarios.
+// It tracks the latest observed sequence number for each remote session,
+// enabling causality checking and proper merge semantics.
+type ClockVector struct {
+	*Clock
+	Peers map[uint64]uint64 // remote sessionID -> latest observed seq
+}
+
+// NewClockVector creates a new ClockVector with the given session ID.
+func NewClockVector(sessionID uint64) *ClockVector {
+	return &ClockVector{
+		Clock: NewClock(sessionID),
+		Peers: make(map[uint64]uint64),
+	}
+}
+
+// Observe updates the local clock and tracks the remote peer's latest sequence.
+func (cv *ClockVector) Observe(id ID) {
+	cv.Clock.Observe(id)
+	if id.SessionID != cv.SessionID {
+		if current, ok := cv.Peers[id.SessionID]; !ok || id.Seq > current {
+			cv.Peers[id.SessionID] = id.Seq
+		}
+	}
+}
+
+// Fork creates a new ClockVector with a different session ID,
+// preserving peer knowledge. The original session is added to the new peers.
+func (cv *ClockVector) Fork(newSessionID uint64) *ClockVector {
+	newCV := NewClockVector(newSessionID)
+	newCV.Clock.Seq = cv.Clock.Seq
+	for sid, seq := range cv.Peers {
+		newCV.Peers[sid] = seq
+	}
+	newCV.Peers[cv.SessionID] = cv.Clock.Seq - 1
+	return newCV
+}
+
+// Clone creates a deep copy of the ClockVector with the same session ID.
+func (cv *ClockVector) Clone() *ClockVector {
+	newCV := &ClockVector{
+		Clock: &Clock{SessionID: cv.SessionID, Seq: cv.Seq},
+		Peers: make(map[uint64]uint64, len(cv.Peers)),
+	}
+	for sid, seq := range cv.Peers {
+		newCV.Peers[sid] = seq
+	}
+	return newCV
 }

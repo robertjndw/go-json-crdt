@@ -92,6 +92,17 @@ func (idx *Index) Len() int {
 	return len(idx.nodes)
 }
 
+// Delete removes a node from the index by its ID.
+func (idx *Index) Delete(id ID) {
+	delete(idx.nodes, id)
+}
+
+// Nodes returns an iterator function over all nodes in the index.
+// Usage: for id, node := range idx.Nodes() { ... }
+func (idx *Index) Nodes() map[ID]Node {
+	return idx.nodes
+}
+
 // ---------- con (Constant) Node ----------
 
 // ConNode represents an immutable constant value.

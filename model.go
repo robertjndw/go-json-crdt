@@ -12,6 +12,19 @@ type Model struct {
 	Index *Index
 	// Clock is the logical clock for this document.
 	Clock *Clock
+
+	// Tick is incremented after each successful patch application.
+	// It can be used for change detection or view cache invalidation.
+	Tick uint64
+
+	// Peers tracks the latest observed sequence number for each remote session.
+	// This enables causality validation in multi-peer scenarios.
+	Peers map[uint64]uint64
+
+	// OnBeforePatch is called before a patch is applied. It may be nil.
+	OnBeforePatch func(*Patch)
+	// OnPatch is called after a patch is successfully applied. It may be nil.
+	OnPatch func(*Patch)
 }
 
 // NewModel creates a new empty JSON CRDT document with the given session ID.
@@ -27,8 +40,22 @@ func NewModel(sessionID uint64) *Model {
 		},
 		Index: NewIndex(),
 		Clock: NewClock(sessionID),
+		Peers: make(map[uint64]uint64),
 	}
 	return m
+}
+
+// NewServerModel creates a new model using a centralized server clock (SID=1).
+func NewServerModel(startTime uint64) *Model {
+	return &Model{
+		Root: &ValNode{
+			ID:    ZeroID,
+			Value: ZeroID,
+		},
+		Index: NewIndex(),
+		Clock: NewServerClock(startTime),
+		Peers: make(map[uint64]uint64),
+	}
 }
 
 // View returns the JSON-like view of the document.
@@ -42,12 +69,21 @@ func (m *Model) View() interface{} {
 // Apply is idempotent - applying the same patch multiple times produces
 // the same result.
 func (m *Model) Apply(patch *Patch) error {
+	if m.OnBeforePatch != nil {
+		m.OnBeforePatch(patch)
+	}
+
 	// Snapshot state for rollback (all-or-none atomicity per spec)
 	savedRootValue := m.Root.Value
 	savedSeq := m.Clock.Seq
+	savedTick := m.Tick
 	savedNodes := make(map[ID]Node, m.Index.Len())
-	for id, node := range m.Index.nodes {
+	for id, node := range m.Index.Nodes() {
 		savedNodes[id] = cloneNode(node)
+	}
+	savedPeers := make(map[uint64]uint64, len(m.Peers))
+	for sid, seq := range m.Peers {
+		savedPeers[sid] = seq
 	}
 
 	for _, op := range patch.Ops {
@@ -55,12 +91,28 @@ func (m *Model) Apply(patch *Patch) error {
 			// Rollback all changes
 			m.Root.Value = savedRootValue
 			m.Clock.Seq = savedSeq
+			m.Tick = savedTick
 			m.Index.nodes = savedNodes
+			m.Peers = savedPeers
 			return fmt.Errorf("applying op %s (ID %s): %w", opName(op.Op), op.ID.String(), err)
 		}
 		// Update clock to observe this operation
-		m.Clock.Observe(op.ID.Tick(uint64(op.Span() - 1)))
+		opEnd := op.ID.Tick(uint64(op.Span() - 1))
+		m.Clock.Observe(opEnd)
+		// Track remote peers
+		if op.ID.SessionID != m.Clock.SessionID {
+			if current, ok := m.Peers[op.ID.SessionID]; !ok || opEnd.Seq > current {
+				m.Peers[op.ID.SessionID] = opEnd.Seq
+			}
+		}
 	}
+
+	m.Tick++
+
+	if m.OnPatch != nil {
+		m.OnPatch(patch)
+	}
+
 	return nil
 }
 

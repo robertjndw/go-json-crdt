@@ -63,3 +63,116 @@ func (p *Patch) TotalSpan() int {
 	}
 	return total
 }
+
+// Clone creates a deep copy of the patch.
+func (p *Patch) Clone() *Patch {
+	ops := make([]Operation, len(p.Ops))
+	for i, op := range p.Ops {
+		ops[i] = op // struct copy
+		// Deep copy slices
+		if len(op.ObjEntries) > 0 {
+			entries := make([]ObjEntry, len(op.ObjEntries))
+			copy(entries, op.ObjEntries)
+			ops[i].ObjEntries = entries
+		}
+		if len(op.VecEntries) > 0 {
+			entries := make([]VecEntry, len(op.VecEntries))
+			copy(entries, op.VecEntries)
+			ops[i].VecEntries = entries
+		}
+		if len(op.ArrData) > 0 {
+			data := make([]ID, len(op.ArrData))
+			copy(data, op.ArrData)
+			ops[i].ArrData = data
+		}
+		if len(op.BinData) > 0 {
+			data := make([]byte, len(op.BinData))
+			copy(data, op.BinData)
+			ops[i].BinData = data
+		}
+		if len(op.Spans) > 0 {
+			spans := make([]IDSpan, len(op.Spans))
+			copy(spans, op.Spans)
+			ops[i].Spans = spans
+		}
+	}
+	return &Patch{
+		ID:   p.ID,
+		Meta: p.Meta,
+		Ops:  ops,
+	}
+}
+
+// Rebase shifts all timestamps in the patch that belong to the patch's session
+// to start at newSeq. This is used for conflict resolution when the local
+// clock falls behind a remote clock.
+func (p *Patch) Rebase(newSeq uint64) *Patch {
+	if newSeq == p.ID.Seq {
+		return p
+	}
+	sid := p.ID.SessionID
+	delta := int64(newSeq) - int64(p.ID.Seq)
+
+	shiftID := func(id ID) ID {
+		if id.SessionID == sid {
+			return NewID(sid, uint64(int64(id.Seq)+delta))
+		}
+		return id
+	}
+
+	cloned := p.Clone()
+	cloned.ID = shiftID(p.ID)
+	for i, op := range cloned.Ops {
+		cloned.Ops[i].ID = shiftID(op.ID)
+		cloned.Ops[i].Node = shiftID(op.Node)
+		cloned.Ops[i].Ref = shiftID(op.Ref)
+		cloned.Ops[i].InsValID = shiftID(op.InsValID)
+		cloned.Ops[i].UpdArrID = shiftID(op.UpdArrID)
+		for j, entry := range cloned.Ops[i].ObjEntries {
+			cloned.Ops[i].ObjEntries[j].Value = shiftID(entry.Value)
+		}
+		for j, entry := range cloned.Ops[i].VecEntries {
+			cloned.Ops[i].VecEntries[j].Value = shiftID(entry.Value)
+		}
+		for j, elemID := range cloned.Ops[i].ArrData {
+			cloned.Ops[i].ArrData[j] = shiftID(elemID)
+		}
+		for j, span := range cloned.Ops[i].Spans {
+			cloned.Ops[i].Spans[j].ID = shiftID(span.ID)
+		}
+		if id, ok := op.Value.(ID); ok {
+			cloned.Ops[i].Value = shiftID(id)
+		}
+	}
+	return cloned
+}
+
+// RewriteTime applies a transformation function to every timestamp in the patch.
+// This is a generalized version of Rebase.
+func (p *Patch) RewriteTime(fn func(ID) ID) *Patch {
+	cloned := p.Clone()
+	cloned.ID = fn(p.ID)
+	for i, op := range cloned.Ops {
+		cloned.Ops[i].ID = fn(op.ID)
+		cloned.Ops[i].Node = fn(op.Node)
+		cloned.Ops[i].Ref = fn(op.Ref)
+		cloned.Ops[i].InsValID = fn(op.InsValID)
+		cloned.Ops[i].UpdArrID = fn(op.UpdArrID)
+		for j, entry := range cloned.Ops[i].ObjEntries {
+			cloned.Ops[i].ObjEntries[j].Value = fn(entry.Value)
+		}
+		for j, entry := range cloned.Ops[i].VecEntries {
+			cloned.Ops[i].VecEntries[j].Value = fn(entry.Value)
+		}
+		for j, elemID := range cloned.Ops[i].ArrData {
+			cloned.Ops[i].ArrData[j] = fn(elemID)
+		}
+		for j, span := range cloned.Ops[i].Spans {
+			cloned.Ops[i].Spans[j].ID = fn(span.ID)
+		}
+		if id, ok := op.Value.(ID); ok {
+			cloned.Ops[i].Value = fn(id)
+		}
+	}
+	return cloned
+}

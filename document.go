@@ -312,11 +312,17 @@ func (d *Document) Fork(newSessionID uint64) *Document {
 	// Copy the root
 	newDoc.model.Root.Value = d.model.Root.Value
 	// Copy all nodes from the index
-	for id, node := range d.model.Index.nodes {
+	for id, node := range d.model.Index.Nodes() {
 		newDoc.model.Index.Set(id, cloneNode(node))
 	}
 	// Set clock to be at least as advanced
 	newDoc.model.Clock.Seq = d.model.Clock.Seq
+	// Copy peer tracking
+	for sid, seq := range d.model.Peers {
+		newDoc.model.Peers[sid] = seq
+	}
+	// Record original session as a known peer
+	newDoc.model.Peers[d.model.Clock.SessionID] = d.model.Clock.Seq - 1
 	return newDoc
 }
 
