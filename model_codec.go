@@ -312,6 +312,18 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 }
 
 func decodeNodeVerbose(data map[string]any, index *Index) (Node, error) {
+	if refRaw, ok := data["ref"]; ok {
+		refID, err := decodeVerboseID(refRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ref id: %w", err)
+		}
+		node := index.Get(refID)
+		if node == nil {
+			return nil, fmt.Errorf("ref to unknown node %v", refID)
+		}
+		return node, nil
+	}
+
 	typeRaw, ok := data["type"]
 	if !ok {
 		return nil, fmt.Errorf("missing 'type' field")

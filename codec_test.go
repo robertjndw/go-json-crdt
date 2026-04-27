@@ -137,6 +137,68 @@ func TestBinaryCodecRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVerboseCodecRoundTrip(t *testing.T) {
+	doc := NewDocument(0x10000)
+	objID, _, err := doc.SetRootObj()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.ObjSet(objID, "name", "Alice")
+	doc.ObjSet(objID, "age", 30.0)
+
+	encoded, err := MarshalModelVerbose(doc.Model())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decoded, err := UnmarshalModelVerbose(encoded, 0x20000)
+	if err != nil {
+		t.Fatalf("decode failed: %v\nencoded: %s", err, encoded)
+	}
+
+	origView := doc.View()
+	decodedView := decoded.View()
+	if !reflect.DeepEqual(origView, decodedView) {
+		t.Errorf("view mismatch\noriginal=%#v\ndecoded=%#v", origView, decodedView)
+	}
+}
+
+func TestVerboseCodecSharedNodeRoundTrip(t *testing.T) {
+	doc := NewDocument(0x10000)
+	objID, _, err := doc.SetRootObj()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a single con node and reference it from two obj keys
+	conID, _, err := doc.CreateCon("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = doc.ObjSetNode(objID, "a", conID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = doc.ObjSetNode(objID, "b", conID); err != nil {
+		t.Fatal(err)
+	}
+
+	encoded, err := MarshalModelVerbose(doc.Model())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decoded, err := UnmarshalModelVerbose(encoded, 0x20000)
+	if err != nil {
+		t.Fatalf("shared-node decode failed: %v\nencoded: %s", err, encoded)
+	}
+
+	origView := doc.View()
+	decodedView := decoded.View()
+	if !reflect.DeepEqual(origView, decodedView) {
+		t.Errorf("shared-node view mismatch\noriginal=%#v\ndecoded=%#v", origView, decodedView)
+	}
+}
+
 func sampleCodecPatch() *Patch {
 	start := NewID(5, 25)
 	ops := []Operation{
