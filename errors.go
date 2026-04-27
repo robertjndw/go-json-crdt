@@ -7,3 +7,9 @@ var ErrNodeNotFound = errors.New("crdt: node not found")
 
 // ErrWrongNodeType is returned when a node exists but is not the expected type.
 var ErrWrongNodeType = errors.New("crdt: wrong node type")
+
+// ErrEmptyInput is returned when an operation requires non-empty data but receives none.
+var ErrEmptyInput = errors.New("crdt: empty input")
+
+// ErrIndexOutOfRange is returned when a vector index is outside the valid range [0, 255].
+var ErrIndexOutOfRange = errors.New("crdt: index out of range [0, 255]")

@@ -217,6 +217,9 @@ func (d *Document) StrInsert(strID ID, ref ID, text string) (*Patch, error) {
 		return nil, fmt.Errorf("node %v is not a str node: %w", strID, ErrWrongNodeType)
 	}
 
+	if text == "" {
+		return nil, ErrEmptyInput
+	}
 	clock := d.model.Clock
 	insOp := InsStrOp(strID, ref, text)
 	patch := NewPatchFromClock(clock, []Operation{insOp})
@@ -257,6 +260,9 @@ func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 		return nil, fmt.Errorf("node %v is not an arr node: %w", arrID, ErrWrongNodeType)
 	}
 
+	if len(nodeIDs) == 0 {
+		return nil, ErrEmptyInput
+	}
 	clock := d.model.Clock
 	insOp := InsArrOp(arrID, ref, nodeIDs)
 	patch := NewPatchFromClock(clock, []Operation{insOp})
@@ -367,6 +373,9 @@ func (d *Document) VecSet(vecID ID, index int, value any) (*Patch, error) {
 	if _, ok := n.(*VecNode); !ok {
 		return nil, fmt.Errorf("node %v is not a vec node: %w", vecID, ErrWrongNodeType)
 	}
+	if index < 0 || index > 255 {
+		return nil, fmt.Errorf("index %d: %w", index, ErrIndexOutOfRange)
+	}
 	clock := d.model.Clock
 	conOp := NewConOp(value)
 	conID := clock.CurrentID()
@@ -388,6 +397,9 @@ func (d *Document) VecSetNode(vecID ID, index int, nodeID ID) (*Patch, error) {
 	if _, ok := n.(*VecNode); !ok {
 		return nil, fmt.Errorf("node %v is not a vec node: %w", vecID, ErrWrongNodeType)
 	}
+	if index < 0 || index > 255 {
+		return nil, fmt.Errorf("index %d: %w", index, ErrIndexOutOfRange)
+	}
 	clock := d.model.Clock
 	insOp := InsVecOp(vecID, []VecEntry{{Index: index, Value: nodeID}})
 	patch := NewPatchFromClock(clock, []Operation{insOp})
@@ -406,6 +418,9 @@ func (d *Document) BinInsert(binID ID, ref ID, data []byte) (*Patch, error) {
 	}
 	if _, ok := n.(*BinNode); !ok {
 		return nil, fmt.Errorf("node %v is not a bin node: %w", binID, ErrWrongNodeType)
+	}
+	if len(data) == 0 {
+		return nil, ErrEmptyInput
 	}
 	clock := d.model.Clock
 	insOp := InsBinOp(binID, ref, data)

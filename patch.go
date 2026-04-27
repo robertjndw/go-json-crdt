@@ -104,11 +104,10 @@ func (p *Patch) Clone() *Patch {
 }
 
 // Rebase shifts all timestamps in the patch that belong to the patch's session
-// to start at newSeq. This is used for conflict resolution when the local
-// clock falls behind a remote clock. newSeq should be >= p.ID.Seq; if it is
-// less, shifted sequence numbers are clamped to 0.
+// to start at newSeq. newSeq must be >= p.ID.Seq; if it is less, the original
+// patch is returned unchanged.
 func (p *Patch) Rebase(newSeq uint64) *Patch {
-	if newSeq == p.ID.Seq {
+	if newSeq <= p.ID.Seq {
 		return p
 	}
 	sid := p.ID.SessionID
@@ -116,11 +115,7 @@ func (p *Patch) Rebase(newSeq uint64) *Patch {
 
 	shiftID := func(id ID) ID {
 		if id.SessionID == sid {
-			shifted := int64(id.Seq) + delta
-			if shifted < 0 {
-				shifted = 0
-			}
-			return NewID(sid, uint64(shifted))
+			return NewID(sid, uint64(int64(id.Seq)+delta))
 		}
 		return id
 	}
