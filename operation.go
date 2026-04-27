@@ -4,24 +4,24 @@ package crdt
 type OpType int
 
 const (
-	OpNewCon OpType = iota // 0
-	OpNewVal               // 1
-	OpNewObj               // 2
-	OpNewVec               // 3
-	OpNewStr               // 4
-	OpNewBin               // 5
-	OpNewArr               // 6
-	_                      // 7 (reserved)
-	_                      // 8 (reserved)
-	OpInsVal               // 9
-	OpInsObj               // 10
-	OpInsVec               // 11
-	OpInsStr               // 12
-	OpInsBin               // 13
-	OpInsArr               // 14
-	OpUpdArr               // 15
-	OpDel                  // 16
-	OpNop                  // 17
+	OpNewCon OpType = iota // creates a new immutable constant node
+	OpNewVal               // creates a new LWW single-value register
+	OpNewObj               // creates a new LWW string-keyed map
+	OpNewVec               // creates a new LWW integer-keyed map (indices 0-255)
+	OpNewStr               // creates a new RGA string node
+	OpNewBin               // creates a new RGA binary blob node
+	OpNewArr               // creates a new RGA array node
+	_                      // reserved (opcode 7)
+	_                      // reserved (opcode 8)
+	OpInsVal               // sets the value of a val node (LWW)
+	OpInsObj               // inserts or updates key-value pairs in an obj node (LWW)
+	OpInsVec               // inserts or updates index-value pairs in a vec node (LWW)
+	OpInsStr               // inserts text into a str node (RGA)
+	OpInsBin               // inserts bytes into a bin node (RGA)
+	OpInsArr               // inserts element references into an arr node (RGA)
+	OpUpdArr               // updates an existing array element reference in-place
+	OpDel                  // marks elements as deleted (tombstone) in an RGA node
+	OpNop                  // no-op; advances the clock without changing document state
 )
 
 // Operation represents a single JSON CRDT Patch operation.
@@ -44,7 +44,7 @@ type Operation struct {
 	Ref  ID // Reference element ID (for ins_str, ins_bin, ins_arr)
 
 	// Payloads (only one is used per operation type)
-	Value      interface{} // For new_con: the constant value
+	Value      any // For new_con: the constant value
 	InsValID   ID          // For ins_val: the new value reference
 	ObjEntries []ObjEntry  // For ins_obj: key-value pairs
 	VecEntries []VecEntry  // For ins_vec: index-value pairs
@@ -90,7 +90,7 @@ func (op *Operation) Span() int {
 }
 
 // NewConOp creates a new_con operation.
-func NewConOp(value interface{}) Operation {
+func NewConOp(value any) Operation {
 	return Operation{Op: OpNewCon, Value: value}
 }
 

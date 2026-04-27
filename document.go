@@ -11,6 +11,7 @@ type Document struct {
 }
 
 // NewDocument creates a new empty JSON CRDT document with the given session ID.
+// Panics if sessionID is below MinSessionID (reserved for internal use).
 func NewDocument(sessionID uint64) *Document {
 	return &Document{
 		model: NewModel(sessionID),
@@ -23,7 +24,7 @@ func (d *Document) Model() *Model {
 }
 
 // View returns the current JSON-like view of the document.
-func (d *Document) View() interface{} {
+func (d *Document) View() any {
 	return d.model.View()
 }
 
@@ -39,7 +40,7 @@ func (d *Document) SessionID() uint64 {
 
 // SetRoot sets the root value of the document to a constant JSON value.
 // Returns the patch that was applied.
-func (d *Document) SetRoot(value interface{}) (*Patch, error) {
+func (d *Document) SetRoot(value any) (*Patch, error) {
 	clock := d.model.Clock
 	conOp := NewConOp(value)
 	conID := clock.CurrentID()
@@ -95,13 +96,13 @@ func (d *Document) SetRootStr() (ID, *Patch, error) {
 
 // ObjSet sets a key in an object node to a constant value.
 // Returns the patch that was applied.
-func (d *Document) ObjSet(objID ID, key string, value interface{}) (*Patch, error) {
+func (d *Document) ObjSet(objID ID, key string, value any) (*Patch, error) {
 	n := d.model.Index.Get(objID)
 	if n == nil {
-		return nil, fmt.Errorf("object node %s not found", objID.String())
+		return nil, fmt.Errorf("obj node %v not found: %w", objID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ObjNode); !ok {
-		return nil, fmt.Errorf("node %s is not an obj node", objID.String())
+		return nil, fmt.Errorf("node %v is not an obj node: %w", objID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -120,10 +121,10 @@ func (d *Document) ObjSet(objID ID, key string, value interface{}) (*Patch, erro
 func (d *Document) ObjSetNode(objID ID, key string, nodeID ID) (*Patch, error) {
 	n := d.model.Index.Get(objID)
 	if n == nil {
-		return nil, fmt.Errorf("object node %s not found", objID.String())
+		return nil, fmt.Errorf("obj node %v not found: %w", objID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ObjNode); !ok {
-		return nil, fmt.Errorf("node %s is not an obj node", objID.String())
+		return nil, fmt.Errorf("node %v is not an obj node: %w", objID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -139,10 +140,10 @@ func (d *Document) ObjSetNode(objID ID, key string, nodeID ID) (*Patch, error) {
 func (d *Document) ObjDelete(objID ID, key string) (*Patch, error) {
 	n := d.model.Index.Get(objID)
 	if n == nil {
-		return nil, fmt.Errorf("object node %s not found", objID.String())
+		return nil, fmt.Errorf("obj node %v not found: %w", objID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ObjNode); !ok {
-		return nil, fmt.Errorf("node %s is not an obj node", objID.String())
+		return nil, fmt.Errorf("node %v is not an obj node: %w", objID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -194,7 +195,7 @@ func (d *Document) CreateArr() (ID, *Patch, error) {
 }
 
 // CreateCon creates a new constant node and returns its ID and the patch.
-func (d *Document) CreateCon(value interface{}) (ID, *Patch, error) {
+func (d *Document) CreateCon(value any) (ID, *Patch, error) {
 	clock := d.model.Clock
 	conOp := NewConOp(value)
 	conID := clock.CurrentID()
@@ -210,10 +211,10 @@ func (d *Document) CreateCon(value interface{}) (ID, *Patch, error) {
 func (d *Document) StrInsert(strID ID, ref ID, text string) (*Patch, error) {
 	n := d.model.Index.Get(strID)
 	if n == nil {
-		return nil, fmt.Errorf("str node %s not found", strID.String())
+		return nil, fmt.Errorf("str node %v not found: %w", strID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*StrNode); !ok {
-		return nil, fmt.Errorf("node %s is not a str node", strID.String())
+		return nil, fmt.Errorf("node %v is not a str node: %w", strID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -229,10 +230,10 @@ func (d *Document) StrInsert(strID ID, ref ID, text string) (*Patch, error) {
 func (d *Document) StrDelete(strID ID, spans []IDSpan) (*Patch, error) {
 	n := d.model.Index.Get(strID)
 	if n == nil {
-		return nil, fmt.Errorf("str node %s not found", strID.String())
+		return nil, fmt.Errorf("str node %v not found: %w", strID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*StrNode); !ok {
-		return nil, fmt.Errorf("node %s is not a str node", strID.String())
+		return nil, fmt.Errorf("node %v is not a str node: %w", strID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -250,10 +251,10 @@ func (d *Document) StrDelete(strID ID, spans []IDSpan) (*Patch, error) {
 func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 	n := d.model.Index.Get(arrID)
 	if n == nil {
-		return nil, fmt.Errorf("arr node %s not found", arrID.String())
+		return nil, fmt.Errorf("arr node %v not found: %w", arrID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ArrNode); !ok {
-		return nil, fmt.Errorf("node %s is not an arr node", arrID.String())
+		return nil, fmt.Errorf("node %v is not an arr node: %w", arrID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -270,10 +271,10 @@ func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 func (d *Document) ArrUpdate(arrID ID, ref ID, valueID ID) (*Patch, error) {
 	n := d.model.Index.Get(arrID)
 	if n == nil {
-		return nil, fmt.Errorf("arr node %s not found", arrID.String())
+		return nil, fmt.Errorf("arr node %v not found: %w", arrID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ArrNode); !ok {
-		return nil, fmt.Errorf("node %s is not an arr node", arrID.String())
+		return nil, fmt.Errorf("node %v is not an arr node: %w", arrID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
@@ -289,14 +290,143 @@ func (d *Document) ArrUpdate(arrID ID, ref ID, valueID ID) (*Patch, error) {
 func (d *Document) ArrDelete(arrID ID, spans []IDSpan) (*Patch, error) {
 	n := d.model.Index.Get(arrID)
 	if n == nil {
-		return nil, fmt.Errorf("arr node %s not found", arrID.String())
+		return nil, fmt.Errorf("arr node %v not found: %w", arrID, ErrNodeNotFound)
 	}
 	if _, ok := n.(*ArrNode); !ok {
-		return nil, fmt.Errorf("node %s is not an arr node", arrID.String())
+		return nil, fmt.Errorf("node %v is not an arr node: %w", arrID, ErrWrongNodeType)
 	}
 
 	clock := d.model.Clock
 	delOp := DelOp(arrID, spans)
+	patch := NewPatchFromClock(clock, []Operation{delOp})
+	if err := d.model.Apply(patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// SetRootVec creates a new vector as the root of the document and returns
+// its ID and the patch that was applied.
+func (d *Document) SetRootVec() (ID, *Patch, error) {
+	clock := d.model.Clock
+	vecOp := NewVecOp()
+	vecID := clock.CurrentID()
+	insOp := InsValOp(ZeroID, vecID)
+	patch := NewPatchFromClock(clock, []Operation{vecOp, insOp})
+	if err := d.model.Apply(patch); err != nil {
+		return ZeroID, nil, err
+	}
+	return vecID, patch, nil
+}
+
+// SetRootBin creates a new binary blob as the root of the document and returns
+// its ID and the patch that was applied.
+func (d *Document) SetRootBin() (ID, *Patch, error) {
+	clock := d.model.Clock
+	binOp := NewBinOp()
+	binID := clock.CurrentID()
+	insOp := InsValOp(ZeroID, binID)
+	patch := NewPatchFromClock(clock, []Operation{binOp, insOp})
+	if err := d.model.Apply(patch); err != nil {
+		return ZeroID, nil, err
+	}
+	return binID, patch, nil
+}
+
+// CreateVec creates a new vector node and returns its ID and the patch.
+func (d *Document) CreateVec() (ID, *Patch, error) {
+	clock := d.model.Clock
+	vecOp := NewVecOp()
+	vecID := clock.CurrentID()
+	patch := NewPatchFromClock(clock, []Operation{vecOp})
+	if err := d.model.Apply(patch); err != nil {
+		return ZeroID, nil, err
+	}
+	return vecID, patch, nil
+}
+
+// CreateBin creates a new binary blob node and returns its ID and the patch.
+func (d *Document) CreateBin() (ID, *Patch, error) {
+	clock := d.model.Clock
+	binOp := NewBinOp()
+	binID := clock.CurrentID()
+	patch := NewPatchFromClock(clock, []Operation{binOp})
+	if err := d.model.Apply(patch); err != nil {
+		return ZeroID, nil, err
+	}
+	return binID, patch, nil
+}
+
+// VecSet sets an index in a vector node to a constant value.
+// Returns the patch that was applied.
+func (d *Document) VecSet(vecID ID, index int, value any) (*Patch, error) {
+	n := d.model.Index.Get(vecID)
+	if n == nil {
+		return nil, fmt.Errorf("vec node %v not found: %w", vecID, ErrNodeNotFound)
+	}
+	if _, ok := n.(*VecNode); !ok {
+		return nil, fmt.Errorf("node %v is not a vec node: %w", vecID, ErrWrongNodeType)
+	}
+	clock := d.model.Clock
+	conOp := NewConOp(value)
+	conID := clock.CurrentID()
+	insOp := InsVecOp(vecID, []VecEntry{{Index: index, Value: conID}})
+	patch := NewPatchFromClock(clock, []Operation{conOp, insOp})
+	if err := d.model.Apply(patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// VecSetNode sets an index in a vector node to reference another node.
+// Returns the patch that was applied.
+func (d *Document) VecSetNode(vecID ID, index int, nodeID ID) (*Patch, error) {
+	n := d.model.Index.Get(vecID)
+	if n == nil {
+		return nil, fmt.Errorf("vec node %v not found: %w", vecID, ErrNodeNotFound)
+	}
+	if _, ok := n.(*VecNode); !ok {
+		return nil, fmt.Errorf("node %v is not a vec node: %w", vecID, ErrWrongNodeType)
+	}
+	clock := d.model.Clock
+	insOp := InsVecOp(vecID, []VecEntry{{Index: index, Value: nodeID}})
+	patch := NewPatchFromClock(clock, []Operation{insOp})
+	if err := d.model.Apply(patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// BinInsert inserts binary data into a binary node after the given reference position.
+// If ref is the bin node's own ID, data is inserted at the beginning.
+func (d *Document) BinInsert(binID ID, ref ID, data []byte) (*Patch, error) {
+	n := d.model.Index.Get(binID)
+	if n == nil {
+		return nil, fmt.Errorf("bin node %v not found: %w", binID, ErrNodeNotFound)
+	}
+	if _, ok := n.(*BinNode); !ok {
+		return nil, fmt.Errorf("node %v is not a bin node: %w", binID, ErrWrongNodeType)
+	}
+	clock := d.model.Clock
+	insOp := InsBinOp(binID, ref, data)
+	patch := NewPatchFromClock(clock, []Operation{insOp})
+	if err := d.model.Apply(patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// BinDelete deletes bytes from a binary node.
+func (d *Document) BinDelete(binID ID, spans []IDSpan) (*Patch, error) {
+	n := d.model.Index.Get(binID)
+	if n == nil {
+		return nil, fmt.Errorf("bin node %v not found: %w", binID, ErrNodeNotFound)
+	}
+	if _, ok := n.(*BinNode); !ok {
+		return nil, fmt.Errorf("node %v is not a bin node: %w", binID, ErrWrongNodeType)
+	}
+	clock := d.model.Clock
+	delOp := DelOp(binID, spans)
 	patch := NewPatchFromClock(clock, []Operation{delOp})
 	if err := d.model.Apply(patch); err != nil {
 		return nil, err

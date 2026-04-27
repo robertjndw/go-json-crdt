@@ -10,7 +10,7 @@ func (u Undefined) String() string { return "undefined" }
 
 // IsUndefined returns true if the given value is the CRDT undefined sentinel.
 // Use this to distinguish undefined (no value set) from JSON null in View() output.
-func IsUndefined(v interface{}) bool {
+func IsUndefined(v any) bool {
 	_, ok := v.(Undefined)
 	return ok
 }
@@ -56,7 +56,7 @@ type Node interface {
 	// NodeType returns the type name of this node ("con", "val", "obj", "vec", "str", "bin", "arr").
 	NodeType() string
 	// View returns the JSON-like view of this node, resolving references through the index.
-	View(index *Index) interface{}
+	View(index *Index) any
 }
 
 // Index maps logical timestamps to CRDT nodes, enabling fast lookup by ID.
@@ -97,8 +97,9 @@ func (idx *Index) Delete(id ID) {
 	delete(idx.nodes, id)
 }
 
-// Nodes returns an iterator function over all nodes in the index.
+// Nodes returns the internal map of all nodes in the index.
 // Usage: for id, node := range idx.Nodes() { ... }
+// The returned map must not be modified by callers.
 func (idx *Index) Nodes() map[ID]Node {
 	return idx.nodes
 }
@@ -109,12 +110,12 @@ func (idx *Index) Nodes() map[ID]Node {
 // The value is set at creation time and cannot be changed.
 type ConNode struct {
 	ID    ID
-	Value interface{} // Any JSON/CBOR value, nil for JSON null, or Undefined{} for undefined
+	Value any // Any JSON/CBOR value, nil for JSON null, or Undefined{} for undefined
 }
 
 func (n *ConNode) NodeID() ID       { return n.ID }
 func (n *ConNode) NodeType() string { return "con" }
-func (n *ConNode) View(_ *Index) interface{} {
+func (n *ConNode) View(_ *Index) any {
 	// Undefined{} is returned as-is so callers can distinguish it from JSON null (nil).
 	// JSON null is represented by Go nil.
 	return n.Value
@@ -131,7 +132,7 @@ type ValNode struct {
 
 func (n *ValNode) NodeID() ID       { return n.ID }
 func (n *ValNode) NodeType() string { return "val" }
-func (n *ValNode) View(index *Index) interface{} {
+func (n *ValNode) View(index *Index) any {
 	if n.Value.IsZero() {
 		return Undefined{} // points to virtual con 0.0 {undefined}
 	}
@@ -160,8 +161,8 @@ func NewObjNode(id ID) *ObjNode {
 
 func (n *ObjNode) NodeID() ID       { return n.ID }
 func (n *ObjNode) NodeType() string { return "obj" }
-func (n *ObjNode) View(index *Index) interface{} {
-	result := make(map[string]interface{})
+func (n *ObjNode) View(index *Index) any {
+	result := make(map[string]any)
 	for key, nodeID := range n.Map {
 		target := index.Get(nodeID)
 		if target == nil {
@@ -195,9 +196,9 @@ func NewVecNode(id ID) *VecNode {
 
 func (n *VecNode) NodeID() ID       { return n.ID }
 func (n *VecNode) NodeType() string { return "vec" }
-func (n *VecNode) View(index *Index) interface{} {
+func (n *VecNode) View(index *Index) any {
 	if len(n.Map) == 0 {
-		return []interface{}{}
+		return []any{}
 	}
 	maxIdx := 0
 	for idx := range n.Map {
@@ -205,7 +206,7 @@ func (n *VecNode) View(index *Index) interface{} {
 			maxIdx = idx
 		}
 	}
-	result := make([]interface{}, maxIdx+1)
+	result := make([]any, maxIdx+1)
 	for i := range result {
 		if nodeID, ok := n.Map[i]; ok {
 			target := index.Get(nodeID)
@@ -236,7 +237,7 @@ func NewStrNode(id ID) *StrNode {
 
 func (n *StrNode) NodeID() ID       { return n.ID }
 func (n *StrNode) NodeType() string { return "str" }
-func (n *StrNode) View(_ *Index) interface{} {
+func (n *StrNode) View(_ *Index) any {
 	var result string
 	for _, chunk := range n.Chunks {
 		if !chunk.IsDeleted {
@@ -275,7 +276,7 @@ func NewBinNode(id ID) *BinNode {
 
 func (n *BinNode) NodeID() ID       { return n.ID }
 func (n *BinNode) NodeType() string { return "bin" }
-func (n *BinNode) View(_ *Index) interface{} {
+func (n *BinNode) View(_ *Index) any {
 	var result []byte
 	for _, chunk := range n.Chunks {
 		if !chunk.IsDeleted {
@@ -303,8 +304,8 @@ func NewArrNode(id ID) *ArrNode {
 
 func (n *ArrNode) NodeID() ID       { return n.ID }
 func (n *ArrNode) NodeType() string { return "arr" }
-func (n *ArrNode) View(index *Index) interface{} {
-	var result []interface{}
+func (n *ArrNode) View(index *Index) any {
+	var result []any
 	for _, chunk := range n.Chunks {
 		if !chunk.IsDeleted {
 			for _, elemID := range chunk.Data {
@@ -318,7 +319,7 @@ func (n *ArrNode) View(index *Index) interface{} {
 		}
 	}
 	if result == nil {
-		return []interface{}{}
+		return []any{}
 	}
 	return result
 }

@@ -5,6 +5,11 @@ import "fmt"
 // Model represents a JSON CRDT document model. It contains the root node,
 // the node index, the logical clock, and provides the apply method for
 // applying patches.
+//
+// Root, Index, Clock, and Peers are exported for advanced use (e.g., custom
+// serialization and fork logic), but must not be set to nil or replaced with
+// incompatible values while the model is in use — doing so will cause panics
+// in Apply. Use the provided constructors and Document methods for normal use.
 type Model struct {
 	// Root is the root val node with ID 0.0.
 	Root *ValNode
@@ -28,6 +33,7 @@ type Model struct {
 }
 
 // NewModel creates a new empty JSON CRDT document with the given session ID.
+// Panics if sessionID is below MinSessionID (reserved for internal use).
 // The document starts with:
 // - A root val node at ID 0.0 pointing to the default con 0.0 {undefined}
 // - An empty index
@@ -59,7 +65,7 @@ func NewServerModel(startTime uint64) *Model {
 }
 
 // View returns the JSON-like view of the document.
-func (m *Model) View() interface{} {
+func (m *Model) View() any {
 	return m.Root.View(m.Index)
 }
 

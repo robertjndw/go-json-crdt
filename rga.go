@@ -4,10 +4,15 @@ package crdt
 // Consecutive elements with consecutive IDs (same session, incrementing seq)
 // are stored together in a single chunk.
 // T is the data type: string for str, []byte for bin, []ID for arr.
+//
+// IsDeleted marks tombstoned (logically deleted) chunks. Deleted chunks remain
+// in the list to preserve ordering for concurrent insertions; callers iterating
+// Chunks directly must skip chunks where IsDeleted is true to obtain the live
+// content. The View method on each node type handles this automatically.
 type RGAChunk[T any] struct {
 	ID        ID   // ID of the first element in the chunk
-	Data      T    // The chunk data
-	IsDeleted bool // Whether the chunk is a tombstone
+	Data      T    // The chunk data (undefined when IsDeleted is true)
+	IsDeleted bool // Whether the chunk is a tombstone (logically deleted)
 	Span      int  // Number of elements in this chunk
 }
 
