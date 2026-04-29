@@ -98,7 +98,6 @@ func (idx *Index) Delete(id ID) {
 }
 
 // Nodes returns the internal map of all nodes in the index.
-// Usage: for id, node := range idx.Nodes() { ... }
 // The returned map must not be modified by callers.
 func (idx *Index) Nodes() map[ID]Node {
 	return idx.nodes

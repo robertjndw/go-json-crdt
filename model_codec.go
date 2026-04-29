@@ -82,14 +82,15 @@ func encodeModelClock(m *Model) []any {
 	clocks := []any{
 		[]any{m.Clock.SessionID, m.Clock.Seq},
 	}
-	// Sort peer session IDs for deterministic output
-	sids := make([]uint64, 0, len(m.Peers))
-	for sid := range m.Peers {
-		sids = append(sids, sid)
-	}
-	sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
-	for _, sid := range sids {
-		clocks = append(clocks, []any{sid, m.Peers[sid]})
+	if len(m.Peers) > 0 {
+		sids := make([]uint64, 0, len(m.Peers))
+		for sid := range m.Peers {
+			sids = append(sids, sid)
+		}
+		sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
+		for _, sid := range sids {
+			clocks = append(clocks, []any{sid, m.Peers[sid]})
+		}
 	}
 	return clocks
 }

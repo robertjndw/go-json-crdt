@@ -28,7 +28,6 @@ type ID struct {
 }
 
 // ZeroID is the zero/default logical timestamp used for the root node.
-// Do not reassign; it is used as a global sentinel throughout the library.
 var ZeroID = ID{SessionID: 0, Seq: 0}
 
 // NewID creates a new logical timestamp from a session ID and sequence number.

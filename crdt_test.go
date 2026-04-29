@@ -216,7 +216,7 @@ func TestObjSetAndGet(t *testing.T) {
 	}
 
 	view := m.View()
-	obj, ok := view.(map[string]interface{})
+	obj, ok := view.(map[string]any)
 	if !ok {
 		t.Fatalf("expected map, got %T", view)
 	}
@@ -236,7 +236,7 @@ func TestObjUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["x"] != 10 {
 		t.Errorf("expected 10, got %v", view["x"])
 	}
@@ -245,7 +245,7 @@ func TestObjUpdate(t *testing.T) {
 	if _, err := d.ObjSet(objID, "x", 20); err != nil {
 		t.Fatal(err)
 	}
-	view = d.View().(map[string]interface{})
+	view = d.View().(map[string]any)
 	if view["x"] != 20 {
 		t.Errorf("expected 20, got %v", view["x"])
 	}
@@ -262,7 +262,7 @@ func TestObjDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["key"] != "value" {
 		t.Errorf("expected 'value', got %v", view["key"])
 	}
@@ -271,7 +271,7 @@ func TestObjDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view = d.View().(map[string]interface{})
+	view = d.View().(map[string]any)
 	if _, exists := view["key"]; exists {
 		t.Error("expected key to be deleted")
 	}
@@ -300,8 +300,8 @@ func TestObjNested(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
-	child := view["child"].(map[string]interface{})
+	view := d.View().(map[string]any)
+	child := view["child"].(map[string]any)
 	if child["nested"] != "value" {
 		t.Errorf("expected 'value', got %v", child["nested"])
 	}
@@ -433,7 +433,7 @@ func TestArrInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().([]interface{})
+	view := d.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected 3 elements, got %d", len(view))
 	}
@@ -464,7 +464,7 @@ func TestArrDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().([]interface{})
+	view := d.View().([]any)
 	if len(view) != 2 {
 		t.Fatalf("expected 2 elements, got %d", len(view))
 	}
@@ -522,7 +522,7 @@ func TestVecBasic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := m.View().([]interface{})
+	view := m.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected vec with 3 elements, got %d", len(view))
 	}
@@ -697,7 +697,7 @@ func TestDocumentWithStringField(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["greeting"] != "Hello, World!" {
 		t.Errorf("expected 'Hello, World!', got %v", view["greeting"])
 	}
@@ -730,14 +730,14 @@ func TestComplexDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["name"] != "Alice" {
 		t.Errorf("expected 'Alice', got %v", view["name"])
 	}
 	if view["age"] != 30 {
 		t.Errorf("expected 30, got %v", view["age"])
 	}
-	addr := view["address"].(map[string]interface{})
+	addr := view["address"].(map[string]any)
 	if addr["city"] != "NYC" {
 		t.Errorf("expected 'NYC', got %v", addr["city"])
 	}
@@ -778,8 +778,8 @@ func TestForkAndMerge(t *testing.T) {
 	}
 
 	// Both should see key1 and key2
-	v1 := d1.View().(map[string]interface{})
-	v2 := d2.View().(map[string]interface{})
+	v1 := d1.View().(map[string]any)
+	v2 := d2.View().(map[string]any)
 
 	if v1["key1"] != "val1" {
 		t.Errorf("d1 missing key1")
@@ -818,7 +818,7 @@ func TestThreeWayMerge(t *testing.T) {
 
 	// All three should converge
 	for i, d := range []*Document{d1, d2, d3} {
-		v := d.View().(map[string]interface{})
+		v := d.View().(map[string]any)
 		if v["a"] != "from1" || v["b"] != "from2" || v["c"] != "from3" {
 			t.Errorf("document %d did not converge: %v", i+1, v)
 		}
@@ -845,8 +845,8 @@ func TestConcurrentSameKeyLWW(t *testing.T) {
 	_ = d1.ApplyPatch(p2)
 	_ = d2.ApplyPatch(p1)
 
-	v1 := d1.View().(map[string]interface{})
-	v2 := d2.View().(map[string]interface{})
+	v1 := d1.View().(map[string]any)
+	v2 := d2.View().(map[string]any)
 
 	// Both should converge to the same value
 	if v1["key"] != v2["key"] {
@@ -1033,7 +1033,7 @@ func TestEmptyStrView(t *testing.T) {
 func TestEmptyArrView(t *testing.T) {
 	n := NewArrNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).([]interface{})
+	v := n.View(idx).([]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty arr, got len %d", len(v))
 	}
@@ -1042,7 +1042,7 @@ func TestEmptyArrView(t *testing.T) {
 func TestEmptyObjView(t *testing.T) {
 	n := NewObjNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).(map[string]interface{})
+	v := n.View(idx).(map[string]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty obj, got len %d", len(v))
 	}
@@ -1071,7 +1071,7 @@ func TestClockCurrentID(t *testing.T) {
 func TestVecEmptyView(t *testing.T) {
 	n := NewVecNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).([]interface{})
+	v := n.View(idx).([]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty vec, got len %d", len(v))
 	}
@@ -1152,7 +1152,7 @@ func TestUndefinedVsNullInObject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 
 	// null key should be present with nil value
 	nullVal, nullExists := view["nullKey"]
@@ -1206,7 +1206,7 @@ func TestUndefinedVsNullInVector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := m.View().([]interface{})
+	view := m.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected 3 elements, got %d", len(view))
 	}
@@ -1264,7 +1264,7 @@ func TestDocumentVecSetRootAndSet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := doc.View().([]interface{})
+	view := doc.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected 3 elements, got %d", len(view))
 	}
@@ -1315,7 +1315,7 @@ func TestDocumentVecSetNode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := doc.View().([]interface{})
+	view := doc.View().([]any)
 	if view[0] != "node-value" {
 		t.Errorf("expected 'node-value', got %v", view[0])
 	}
@@ -1354,7 +1354,7 @@ func TestDocumentVecLWWUpdate(t *testing.T) {
 	doc.VecSet(vecID, 0, "first")
 	doc.VecSet(vecID, 0, "second")
 
-	view := doc.View().([]interface{})
+	view := doc.View().([]any)
 	if view[0] != "second" {
 		t.Errorf("LWW: expected 'second', got %v", view[0])
 	}

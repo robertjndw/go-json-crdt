@@ -12,7 +12,7 @@ package crdt
 type RGAChunk[T any] struct {
 	ID        ID   // ID of the first element in the chunk
 	Data      T    // The chunk data (undefined when IsDeleted is true)
-	IsDeleted bool // Whether the chunk is a tombstone (logically deleted)
+	IsDeleted bool // Whether the chunk is a tombstone
 	Span      int  // Number of elements in this chunk
 }
 
