@@ -154,6 +154,7 @@ type ClockVector struct {
 }
 
 // NewClockVector creates a new ClockVector with the given session ID.
+// Panics if sessionID is below MinSessionID (reserved for internal use).
 func NewClockVector(sessionID uint64) *ClockVector {
 	return &ClockVector{
 		Clock: NewClock(sessionID),

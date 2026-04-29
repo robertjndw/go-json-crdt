@@ -41,7 +41,7 @@ func (b *PatchBuilder) nextID(span int) ID {
 
 // Con creates a new constant node with the given value.
 // Returns the ID of the new con node.
-func (b *PatchBuilder) Con(value interface{}) ID {
+func (b *PatchBuilder) Con(value any) ID {
 	id := b.nextID(1)
 	b.ops = append(b.ops, Operation{Op: OpNewCon, ID: id, Value: value})
 	return id
@@ -176,12 +176,12 @@ func (b *PatchBuilder) Nop(length int) {
 // --- convenience methods ---
 
 // JSON recursively encodes a Go value as CRDT nodes.
-// Supported types: map[string]interface{} -> obj, []interface{} -> arr,
+// Supported types: map[string]any -> obj, []any -> arr,
 // all other types -> con.
 // Returns the ID of the top-level node created.
-func (b *PatchBuilder) JSON(value interface{}) ID {
+func (b *PatchBuilder) JSON(value any) ID {
 	switch v := value.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		objID := b.Obj()
 		entries := make([]ObjEntry, 0, len(v))
 		for key, val := range v {
@@ -192,7 +192,7 @@ func (b *PatchBuilder) JSON(value interface{}) ID {
 			b.SetObj(objID, entries)
 		}
 		return objID
-	case []interface{}:
+	case []any:
 		arrID := b.Arr()
 		elemIDs := make([]ID, 0, len(v))
 		for _, item := range v {
@@ -210,7 +210,7 @@ func (b *PatchBuilder) JSON(value interface{}) ID {
 
 // Root is a convenience that creates a node from a JSON value and sets it
 // as the document root value. Returns the ID of the created node.
-func (b *PatchBuilder) Root(value interface{}) ID {
+func (b *PatchBuilder) Root(value any) ID {
 	nodeID := b.JSON(value)
 	b.SetVal(ZeroID, nodeID)
 	return nodeID

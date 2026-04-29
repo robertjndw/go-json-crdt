@@ -1,6 +1,7 @@
 package crdt
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -215,7 +216,7 @@ func TestObjSetAndGet(t *testing.T) {
 	}
 
 	view := m.View()
-	obj, ok := view.(map[string]interface{})
+	obj, ok := view.(map[string]any)
 	if !ok {
 		t.Fatalf("expected map, got %T", view)
 	}
@@ -235,7 +236,7 @@ func TestObjUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["x"] != 10 {
 		t.Errorf("expected 10, got %v", view["x"])
 	}
@@ -244,7 +245,7 @@ func TestObjUpdate(t *testing.T) {
 	if _, err := d.ObjSet(objID, "x", 20); err != nil {
 		t.Fatal(err)
 	}
-	view = d.View().(map[string]interface{})
+	view = d.View().(map[string]any)
 	if view["x"] != 20 {
 		t.Errorf("expected 20, got %v", view["x"])
 	}
@@ -261,7 +262,7 @@ func TestObjDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["key"] != "value" {
 		t.Errorf("expected 'value', got %v", view["key"])
 	}
@@ -270,7 +271,7 @@ func TestObjDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view = d.View().(map[string]interface{})
+	view = d.View().(map[string]any)
 	if _, exists := view["key"]; exists {
 		t.Error("expected key to be deleted")
 	}
@@ -299,8 +300,8 @@ func TestObjNested(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
-	child := view["child"].(map[string]interface{})
+	view := d.View().(map[string]any)
+	child := view["child"].(map[string]any)
 	if child["nested"] != "value" {
 		t.Errorf("expected 'value', got %v", child["nested"])
 	}
@@ -432,7 +433,7 @@ func TestArrInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().([]interface{})
+	view := d.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected 3 elements, got %d", len(view))
 	}
@@ -463,7 +464,7 @@ func TestArrDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().([]interface{})
+	view := d.View().([]any)
 	if len(view) != 2 {
 		t.Fatalf("expected 2 elements, got %d", len(view))
 	}
@@ -521,7 +522,7 @@ func TestVecBasic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := m.View().([]interface{})
+	view := m.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected vec with 3 elements, got %d", len(view))
 	}
@@ -696,7 +697,7 @@ func TestDocumentWithStringField(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["greeting"] != "Hello, World!" {
 		t.Errorf("expected 'Hello, World!', got %v", view["greeting"])
 	}
@@ -729,14 +730,14 @@ func TestComplexDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 	if view["name"] != "Alice" {
 		t.Errorf("expected 'Alice', got %v", view["name"])
 	}
 	if view["age"] != 30 {
 		t.Errorf("expected 30, got %v", view["age"])
 	}
-	addr := view["address"].(map[string]interface{})
+	addr := view["address"].(map[string]any)
 	if addr["city"] != "NYC" {
 		t.Errorf("expected 'NYC', got %v", addr["city"])
 	}
@@ -777,8 +778,8 @@ func TestForkAndMerge(t *testing.T) {
 	}
 
 	// Both should see key1 and key2
-	v1 := d1.View().(map[string]interface{})
-	v2 := d2.View().(map[string]interface{})
+	v1 := d1.View().(map[string]any)
+	v2 := d2.View().(map[string]any)
 
 	if v1["key1"] != "val1" {
 		t.Errorf("d1 missing key1")
@@ -817,7 +818,7 @@ func TestThreeWayMerge(t *testing.T) {
 
 	// All three should converge
 	for i, d := range []*Document{d1, d2, d3} {
-		v := d.View().(map[string]interface{})
+		v := d.View().(map[string]any)
 		if v["a"] != "from1" || v["b"] != "from2" || v["c"] != "from3" {
 			t.Errorf("document %d did not converge: %v", i+1, v)
 		}
@@ -844,8 +845,8 @@ func TestConcurrentSameKeyLWW(t *testing.T) {
 	_ = d1.ApplyPatch(p2)
 	_ = d2.ApplyPatch(p1)
 
-	v1 := d1.View().(map[string]interface{})
-	v2 := d2.View().(map[string]interface{})
+	v1 := d1.View().(map[string]any)
+	v2 := d2.View().(map[string]any)
 
 	// Both should converge to the same value
 	if v1["key"] != v2["key"] {
@@ -1032,7 +1033,7 @@ func TestEmptyStrView(t *testing.T) {
 func TestEmptyArrView(t *testing.T) {
 	n := NewArrNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).([]interface{})
+	v := n.View(idx).([]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty arr, got len %d", len(v))
 	}
@@ -1041,7 +1042,7 @@ func TestEmptyArrView(t *testing.T) {
 func TestEmptyObjView(t *testing.T) {
 	n := NewObjNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).(map[string]interface{})
+	v := n.View(idx).(map[string]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty obj, got len %d", len(v))
 	}
@@ -1070,7 +1071,7 @@ func TestClockCurrentID(t *testing.T) {
 func TestVecEmptyView(t *testing.T) {
 	n := NewVecNode(NewID(1, 1))
 	idx := NewIndex()
-	v := n.View(idx).([]interface{})
+	v := n.View(idx).([]any)
 	if len(v) != 0 {
 		t.Errorf("expected empty vec, got len %d", len(v))
 	}
@@ -1151,7 +1152,7 @@ func TestUndefinedVsNullInObject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := d.View().(map[string]interface{})
+	view := d.View().(map[string]any)
 
 	// null key should be present with nil value
 	nullVal, nullExists := view["nullKey"]
@@ -1205,7 +1206,7 @@ func TestUndefinedVsNullInVector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view := m.View().([]interface{})
+	view := m.View().([]any)
 	if len(view) != 3 {
 		t.Fatalf("expected 3 elements, got %d", len(view))
 	}
@@ -1236,5 +1237,273 @@ func TestIsUndefined(t *testing.T) {
 	}
 	if IsUndefined(42) {
 		t.Error("IsUndefined(int) should be false")
+	}
+}
+
+// ============================================================
+// Document Vec API
+// ============================================================
+
+func TestDocumentVecSetRootAndSet(t *testing.T) {
+	doc := NewDocument(0x10000)
+
+	vecID, patch, err := doc.SetRootVec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch == nil {
+		t.Fatal("expected non-nil patch")
+	}
+
+	_, err = doc.VecSet(vecID, 0, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = doc.VecSet(vecID, 2, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view := doc.View().([]any)
+	if len(view) != 3 {
+		t.Fatalf("expected 3 elements, got %d", len(view))
+	}
+	if view[0] != "hello" {
+		t.Errorf("index 0: expected 'hello', got %v", view[0])
+	}
+	if view[1] != nil {
+		t.Errorf("index 1 (gap): expected nil, got %v", view[1])
+	}
+	if view[2] != 42 {
+		t.Errorf("index 2: expected 42, got %v", view[2])
+	}
+}
+
+func TestDocumentCreateVec(t *testing.T) {
+	doc := NewDocument(0x10000)
+
+	vecID, patch, err := doc.CreateVec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vecID == ZeroID {
+		t.Fatal("expected non-zero vecID")
+	}
+	if patch == nil {
+		t.Fatal("expected non-nil patch")
+	}
+
+	_, err = doc.VecSet(vecID, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDocumentVecSetNode(t *testing.T) {
+	doc := NewDocument(0x10000)
+
+	vecID, _, err := doc.SetRootVec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conID, _, err := doc.CreateCon("node-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = doc.VecSetNode(vecID, 0, conID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view := doc.View().([]any)
+	if view[0] != "node-value" {
+		t.Errorf("expected 'node-value', got %v", view[0])
+	}
+}
+
+func TestDocumentVecSetIndexOutOfRange(t *testing.T) {
+	doc := NewDocument(0x10000)
+	vecID, _, err := doc.SetRootVec()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seqBefore := doc.Model().Clock.Seq
+
+	_, err = doc.VecSet(vecID, -1, "x")
+	if !errors.Is(err, ErrIndexOutOfRange) {
+		t.Errorf("VecSet(-1): expected ErrIndexOutOfRange, got %v", err)
+	}
+	_, err = doc.VecSet(vecID, 256, "x")
+	if !errors.Is(err, ErrIndexOutOfRange) {
+		t.Errorf("VecSet(256): expected ErrIndexOutOfRange, got %v", err)
+	}
+	_, err = doc.VecSetNode(vecID, 300, ZeroID)
+	if !errors.Is(err, ErrIndexOutOfRange) {
+		t.Errorf("VecSetNode(300): expected ErrIndexOutOfRange, got %v", err)
+	}
+
+	if doc.Model().Clock.Seq != seqBefore {
+		t.Error("clock should not advance on rejected operations")
+	}
+}
+
+func TestDocumentVecLWWUpdate(t *testing.T) {
+	doc := NewDocument(0x10000)
+	vecID, _, _ := doc.SetRootVec()
+	doc.VecSet(vecID, 0, "first")
+	doc.VecSet(vecID, 0, "second")
+
+	view := doc.View().([]any)
+	if view[0] != "second" {
+		t.Errorf("LWW: expected 'second', got %v", view[0])
+	}
+}
+
+// ============================================================
+// Document Bin API
+// ============================================================
+
+func TestDocumentBinSetRootAndInsert(t *testing.T) {
+	doc := NewDocument(0x10000)
+
+	binID, patch, err := doc.SetRootBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch == nil {
+		t.Fatal("expected non-nil patch")
+	}
+
+	data := []byte{0x01, 0x02, 0x03}
+	_, err = doc.BinInsert(binID, binID, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view := doc.View().([]byte)
+	if len(view) != 3 || view[0] != 0x01 || view[1] != 0x02 || view[2] != 0x03 {
+		t.Errorf("unexpected bin view: %v", view)
+	}
+}
+
+func TestDocumentCreateBin(t *testing.T) {
+	doc := NewDocument(0x10000)
+
+	binID, patch, err := doc.CreateBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binID == ZeroID {
+		t.Fatal("expected non-zero binID")
+	}
+	if patch == nil {
+		t.Fatal("expected non-nil patch")
+	}
+}
+
+func TestDocumentBinInsertEmpty(t *testing.T) {
+	doc := NewDocument(0x10000)
+	binID, _, _ := doc.SetRootBin()
+
+	seqBefore := doc.Model().Clock.Seq
+	_, err := doc.BinInsert(binID, binID, []byte{})
+	if !errors.Is(err, ErrEmptyInput) {
+		t.Errorf("expected ErrEmptyInput, got %v", err)
+	}
+	if doc.Model().Clock.Seq != seqBefore {
+		t.Error("clock should not advance on rejected insert")
+	}
+}
+
+func TestDocumentBinDelete(t *testing.T) {
+	doc := NewDocument(0x10000)
+	binID, _, _ := doc.SetRootBin()
+
+	insertPatch, err := doc.BinInsert(binID, binID, []byte{0xAA, 0xBB, 0xCC})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spans := []IDSpan{{ID: insertPatch.ID, Length: 3}}
+	_, err = doc.BinDelete(binID, spans)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view := doc.View().([]byte)
+	if len(view) != 0 {
+		t.Errorf("expected empty bin after delete, got %v", view)
+	}
+}
+
+// ============================================================
+// Empty-input validation (StrInsert, ArrInsert)
+// ============================================================
+
+func TestDocumentStrInsertEmpty(t *testing.T) {
+	doc := NewDocument(0x10000)
+	strID, _, _ := doc.SetRootStr()
+
+	seqBefore := doc.Model().Clock.Seq
+	_, err := doc.StrInsert(strID, strID, "")
+	if !errors.Is(err, ErrEmptyInput) {
+		t.Errorf("expected ErrEmptyInput, got %v", err)
+	}
+	if doc.Model().Clock.Seq != seqBefore {
+		t.Error("clock should not advance on rejected insert")
+	}
+}
+
+func TestDocumentArrInsertEmpty(t *testing.T) {
+	doc := NewDocument(0x10000)
+	arrID, _, _ := doc.SetRootArr()
+
+	seqBefore := doc.Model().Clock.Seq
+	_, err := doc.ArrInsert(arrID, arrID, []ID{})
+	if !errors.Is(err, ErrEmptyInput) {
+		t.Errorf("expected ErrEmptyInput, got %v", err)
+	}
+	if doc.Model().Clock.Seq != seqBefore {
+		t.Error("clock should not advance on rejected insert")
+	}
+}
+
+// ============================================================
+// Rebase
+// ============================================================
+
+func TestRebaseForwardShift(t *testing.T) {
+	m := NewModel(0x10000)
+	p := NewPatchFromClock(m.Clock, []Operation{NewConOp("x")})
+	origSeq := p.ID.Seq
+
+	rebased := p.Rebase(origSeq + 10)
+	if rebased.ID.Seq != origSeq+10 {
+		t.Errorf("expected seq %d, got %d", origSeq+10, rebased.ID.Seq)
+	}
+}
+
+func TestRebaseNoOpWhenEqual(t *testing.T) {
+	m := NewModel(0x10000)
+	p := NewPatchFromClock(m.Clock, []Operation{NewConOp("x")})
+
+	rebased := p.Rebase(p.ID.Seq)
+	if rebased != p {
+		t.Error("Rebase with equal seq should return the original patch")
+	}
+}
+
+func TestRebaseReturnOriginalWhenNewSeqLess(t *testing.T) {
+	m := NewModel(0x10000)
+	p := NewPatchFromClock(m.Clock, []Operation{NewConOp("x")})
+	origSeq := p.ID.Seq
+
+	rebased := p.Rebase(origSeq - 1)
+	if rebased != p {
+		t.Error("Rebase with smaller newSeq should return the original patch unchanged")
+	}
+	if rebased.ID.Seq != origSeq {
+		t.Errorf("seq should be unchanged: expected %d, got %d", origSeq, rebased.ID.Seq)
 	}
 }

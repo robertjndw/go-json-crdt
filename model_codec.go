@@ -18,8 +18,8 @@ import (
 //	}
 
 // EncodeModelVerbose encodes a Model into a verbose structural JSON map.
-func EncodeModelVerbose(m *Model) (map[string]interface{}, error) {
-	result := map[string]interface{}{
+func EncodeModelVerbose(m *Model) (map[string]any, error) {
+	result := map[string]any{
 		"time": encodeModelClock(m),
 		"root": encodeNodeVerbose(m.Root, m.Index, make(map[ID]bool)),
 	}
@@ -28,7 +28,7 @@ func EncodeModelVerbose(m *Model) (map[string]interface{}, error) {
 
 // DecodeModelVerbose decodes a verbose structural JSON map into a Model.
 // The sessionID is used for the local clock.
-func DecodeModelVerbose(data map[string]interface{}, sessionID uint64) (*Model, error) {
+func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 	m := NewModel(sessionID)
 
 	// Decode clock vector
@@ -43,7 +43,7 @@ func DecodeModelVerbose(data map[string]interface{}, sessionID uint64) (*Model, 
 	if !ok {
 		return nil, fmt.Errorf("missing 'root' field")
 	}
-	rootMap, ok := rootRaw.(map[string]interface{})
+	rootMap, ok := rootRaw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("'root' must be an object")
 	}
@@ -71,31 +71,32 @@ func MarshalModelVerbose(m *Model) ([]byte, error) {
 
 // UnmarshalModelVerbose deserializes verbose JSON bytes into a Model.
 func UnmarshalModelVerbose(data []byte, sessionID uint64) (*Model, error) {
-	var verbose map[string]interface{}
+	var verbose map[string]any
 	if err := json.Unmarshal(data, &verbose); err != nil {
 		return nil, err
 	}
 	return DecodeModelVerbose(verbose, sessionID)
 }
 
-func encodeModelClock(m *Model) []interface{} {
-	clocks := []interface{}{
-		[]interface{}{m.Clock.SessionID, m.Clock.Seq},
+func encodeModelClock(m *Model) []any {
+	clocks := []any{
+		[]any{m.Clock.SessionID, m.Clock.Seq},
 	}
-	// Sort peer session IDs for deterministic output
-	sids := make([]uint64, 0, len(m.Peers))
-	for sid := range m.Peers {
-		sids = append(sids, sid)
-	}
-	sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
-	for _, sid := range sids {
-		clocks = append(clocks, []interface{}{sid, m.Peers[sid]})
+	if len(m.Peers) > 0 {
+		sids := make([]uint64, 0, len(m.Peers))
+		for sid := range m.Peers {
+			sids = append(sids, sid)
+		}
+		sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
+		for _, sid := range sids {
+			clocks = append(clocks, []any{sid, m.Peers[sid]})
+		}
 	}
 	return clocks
 }
 
-func decodeModelClock(m *Model, raw interface{}) error {
-	arr, ok := raw.([]interface{})
+func decodeModelClock(m *Model, raw any) error {
+	arr, ok := raw.([]any)
 	if !ok {
 		return fmt.Errorf("time must be an array")
 	}
@@ -103,7 +104,7 @@ func decodeModelClock(m *Model, raw interface{}) error {
 		return nil
 	}
 	// First entry is local clock
-	localArr, ok := arr[0].([]interface{})
+	localArr, ok := arr[0].([]any)
 	if !ok || len(localArr) != 2 {
 		return fmt.Errorf("invalid local clock entry")
 	}
@@ -114,7 +115,7 @@ func decodeModelClock(m *Model, raw interface{}) error {
 	m.Clock.Seq = seq
 	// Remaining entries are peers
 	for i := 1; i < len(arr); i++ {
-		peerArr, ok := arr[i].([]interface{})
+		peerArr, ok := arr[i].([]any)
 		if !ok || len(peerArr) != 2 {
 			return fmt.Errorf("invalid peer clock entry %d", i)
 		}
@@ -131,7 +132,7 @@ func decodeModelClock(m *Model, raw interface{}) error {
 	return nil
 }
 
-func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]interface{} {
+func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]any {
 	if node == nil {
 		return nil
 	}
@@ -139,7 +140,7 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 	id := node.NodeID()
 	if visited[id] {
 		// Prevent infinite recursion — return a reference
-		return map[string]interface{}{
+		return map[string]any{
 			"ref": encodeVerboseID(id),
 		}
 	}
@@ -147,7 +148,7 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 
 	switch n := node.(type) {
 	case *ConNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "con",
 			"id":   encodeVerboseID(n.ID),
 		}
@@ -164,7 +165,7 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 		return result
 
 	case *ValNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "val",
 			"id":   encodeVerboseID(n.ID),
 		}
@@ -179,7 +180,7 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 		return result
 
 	case *ObjNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "obj",
 			"id":   encodeVerboseID(n.ID),
 		}
@@ -190,7 +191,7 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
-			mapObj := make(map[string]interface{}, len(n.Map))
+			mapObj := make(map[string]any, len(n.Map))
 			for _, key := range keys {
 				childID := n.Map[key]
 				target := index.Get(childID)
@@ -205,12 +206,12 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 		return result
 
 	case *VecNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "vec",
 			"id":   encodeVerboseID(n.ID),
 		}
 		if len(n.Map) > 0 {
-			entries := make([]interface{}, 0, len(n.Map))
+			entries := make([]any, 0, len(n.Map))
 			// Sort indices
 			indices := make([]int, 0, len(n.Map))
 			for idx := range n.Map {
@@ -220,27 +221,27 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 			for _, idx := range indices {
 				childID := n.Map[idx]
 				target := index.Get(childID)
-				var encoded interface{}
+				var encoded any
 				if target != nil {
 					encoded = encodeNodeVerbose(target, index, visited)
 				} else {
 					encoded = encodeVerboseID(childID)
 				}
-				entries = append(entries, []interface{}{idx, encoded})
+				entries = append(entries, []any{idx, encoded})
 			}
 			result["entries"] = entries
 		}
 		return result
 
 	case *StrNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "str",
 			"id":   encodeVerboseID(n.ID),
 		}
 		if len(n.Chunks) > 0 {
-			chunks := make([]interface{}, 0, len(n.Chunks))
+			chunks := make([]any, 0, len(n.Chunks))
 			for _, c := range n.Chunks {
-				chunk := map[string]interface{}{
+				chunk := map[string]any{
 					"id": encodeVerboseID(c.ID),
 				}
 				if c.IsDeleted {
@@ -255,14 +256,14 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 		return result
 
 	case *BinNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "bin",
 			"id":   encodeVerboseID(n.ID),
 		}
 		if len(n.Chunks) > 0 {
-			chunks := make([]interface{}, 0, len(n.Chunks))
+			chunks := make([]any, 0, len(n.Chunks))
 			for _, c := range n.Chunks {
-				chunk := map[string]interface{}{
+				chunk := map[string]any{
 					"id": encodeVerboseID(c.ID),
 				}
 				if c.IsDeleted {
@@ -277,20 +278,20 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 		return result
 
 	case *ArrNode:
-		result := map[string]interface{}{
+		result := map[string]any{
 			"type": "arr",
 			"id":   encodeVerboseID(n.ID),
 		}
 		if len(n.Chunks) > 0 {
-			chunks := make([]interface{}, 0, len(n.Chunks))
+			chunks := make([]any, 0, len(n.Chunks))
 			for _, c := range n.Chunks {
-				chunk := map[string]interface{}{
+				chunk := map[string]any{
 					"id": encodeVerboseID(c.ID),
 				}
 				if c.IsDeleted {
 					chunk["span"] = c.Span
 				} else {
-					elements := make([]interface{}, 0, len(c.Data))
+					elements := make([]any, 0, len(c.Data))
 					for _, elemID := range c.Data {
 						target := index.Get(elemID)
 						if target != nil {
@@ -311,7 +312,19 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 	return nil
 }
 
-func decodeNodeVerbose(data map[string]interface{}, index *Index) (Node, error) {
+func decodeNodeVerbose(data map[string]any, index *Index) (Node, error) {
+	if refRaw, ok := data["ref"]; ok {
+		refID, err := decodeVerboseID(refRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ref id: %w", err)
+		}
+		node := index.Get(refID)
+		if node == nil {
+			return nil, fmt.Errorf("ref to unknown node %v", refID)
+		}
+		return node, nil
+	}
+
 	typeRaw, ok := data["type"]
 	if !ok {
 		return nil, fmt.Errorf("missing 'type' field")
@@ -350,7 +363,7 @@ func decodeNodeVerbose(data map[string]interface{}, index *Index) (Node, error) 
 	}
 }
 
-func decodeConNodeVerbose(id ID, data map[string]interface{}, index *Index) (*ConNode, error) {
+func decodeConNodeVerbose(id ID, data map[string]any, index *Index) (*ConNode, error) {
 	node := &ConNode{ID: id}
 	if ts, ok := data["timestamp"]; ok {
 		tsID, err := decodeVerboseID(ts)
@@ -381,10 +394,10 @@ func decodeConNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Co
 	return node, nil
 }
 
-func decodeValNodeVerbose(id ID, data map[string]interface{}, index *Index) (*ValNode, error) {
+func decodeValNodeVerbose(id ID, data map[string]any, index *Index) (*ValNode, error) {
 	node := &ValNode{ID: id}
 	if valRaw, ok := data["value"]; ok {
-		if valMap, ok := valRaw.(map[string]interface{}); ok {
+		if valMap, ok := valRaw.(map[string]any); ok {
 			child, err := decodeNodeVerbose(valMap, index)
 			if err != nil {
 				return nil, fmt.Errorf("decode val child: %w", err)
@@ -398,15 +411,15 @@ func decodeValNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Va
 	return node, nil
 }
 
-func decodeObjNodeVerbose(id ID, data map[string]interface{}, index *Index) (*ObjNode, error) {
+func decodeObjNodeVerbose(id ID, data map[string]any, index *Index) (*ObjNode, error) {
 	node := NewObjNode(id)
 	if mapRaw, ok := data["map"]; ok {
-		mapObj, ok := mapRaw.(map[string]interface{})
+		mapObj, ok := mapRaw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("obj map must be an object")
 		}
 		for key, childRaw := range mapObj {
-			childMap, ok := childRaw.(map[string]interface{})
+			childMap, ok := childRaw.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("obj map value must be a node object")
 			}
@@ -421,15 +434,15 @@ func decodeObjNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Ob
 	return node, nil
 }
 
-func decodeVecNodeVerbose(id ID, data map[string]interface{}, index *Index) (*VecNode, error) {
+func decodeVecNodeVerbose(id ID, data map[string]any, index *Index) (*VecNode, error) {
 	node := NewVecNode(id)
 	if entriesRaw, ok := data["entries"]; ok {
-		entries, ok := entriesRaw.([]interface{})
+		entries, ok := entriesRaw.([]any)
 		if !ok {
 			return nil, fmt.Errorf("vec entries must be an array")
 		}
 		for _, entryRaw := range entries {
-			tuple, ok := entryRaw.([]interface{})
+			tuple, ok := entryRaw.([]any)
 			if !ok || len(tuple) != 2 {
 				return nil, fmt.Errorf("vec entry must be [index, node]")
 			}
@@ -437,7 +450,7 @@ func decodeVecNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Ve
 			if err != nil {
 				return nil, err
 			}
-			childMap, ok := tuple[1].(map[string]interface{})
+			childMap, ok := tuple[1].(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("vec entry value must be a node object")
 			}
@@ -452,15 +465,15 @@ func decodeVecNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Ve
 	return node, nil
 }
 
-func decodeStrNodeVerbose(id ID, data map[string]interface{}, index *Index) (*StrNode, error) {
+func decodeStrNodeVerbose(id ID, data map[string]any, index *Index) (*StrNode, error) {
 	node := NewStrNode(id)
 	if chunksRaw, ok := data["chunks"]; ok {
-		chunks, ok := chunksRaw.([]interface{})
+		chunks, ok := chunksRaw.([]any)
 		if !ok {
 			return nil, fmt.Errorf("str chunks must be an array")
 		}
 		for _, chunkRaw := range chunks {
-			chunkMap, ok := chunkRaw.(map[string]interface{})
+			chunkMap, ok := chunkRaw.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("str chunk must be an object")
 			}
@@ -491,15 +504,15 @@ func decodeStrNodeVerbose(id ID, data map[string]interface{}, index *Index) (*St
 	return node, nil
 }
 
-func decodeBinNodeVerbose(id ID, data map[string]interface{}, index *Index) (*BinNode, error) {
+func decodeBinNodeVerbose(id ID, data map[string]any, index *Index) (*BinNode, error) {
 	node := NewBinNode(id)
 	if chunksRaw, ok := data["chunks"]; ok {
-		chunks, ok := chunksRaw.([]interface{})
+		chunks, ok := chunksRaw.([]any)
 		if !ok {
 			return nil, fmt.Errorf("bin chunks must be an array")
 		}
 		for _, chunkRaw := range chunks {
-			chunkMap, ok := chunkRaw.(map[string]interface{})
+			chunkMap, ok := chunkRaw.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("bin chunk must be an object")
 			}
@@ -534,15 +547,15 @@ func decodeBinNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Bi
 	return node, nil
 }
 
-func decodeArrNodeVerbose(id ID, data map[string]interface{}, index *Index) (*ArrNode, error) {
+func decodeArrNodeVerbose(id ID, data map[string]any, index *Index) (*ArrNode, error) {
 	node := NewArrNode(id)
 	if chunksRaw, ok := data["chunks"]; ok {
-		chunks, ok := chunksRaw.([]interface{})
+		chunks, ok := chunksRaw.([]any)
 		if !ok {
 			return nil, fmt.Errorf("arr chunks must be an array")
 		}
 		for _, chunkRaw := range chunks {
-			chunkMap, ok := chunkRaw.(map[string]interface{})
+			chunkMap, ok := chunkRaw.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("arr chunk must be an object")
 			}
@@ -559,13 +572,13 @@ func decodeArrNodeVerbose(id ID, data map[string]interface{}, index *Index) (*Ar
 				c.IsDeleted = true
 				c.Span = span
 			} else if valRaw, ok := chunkMap["value"]; ok {
-				elements, ok := valRaw.([]interface{})
+				elements, ok := valRaw.([]any)
 				if !ok {
 					return nil, fmt.Errorf("arr chunk value must be array")
 				}
 				ids := make([]ID, 0, len(elements))
 				for _, elemRaw := range elements {
-					elemMap, ok := elemRaw.(map[string]interface{})
+					elemMap, ok := elemRaw.(map[string]any)
 					if !ok {
 						return nil, fmt.Errorf("arr chunk element must be a node object")
 					}

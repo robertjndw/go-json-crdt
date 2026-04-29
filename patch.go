@@ -7,7 +7,7 @@ type Patch struct {
 	// ID is the logical timestamp of the first operation in the patch.
 	ID ID
 	// Meta is optional application-specific metadata.
-	Meta interface{}
+	Meta any
 	// Ops is the list of operations in this patch.
 	Ops []Operation
 }
@@ -104,10 +104,10 @@ func (p *Patch) Clone() *Patch {
 }
 
 // Rebase shifts all timestamps in the patch that belong to the patch's session
-// to start at newSeq. This is used for conflict resolution when the local
-// clock falls behind a remote clock.
+// to start at newSeq. newSeq must be >= p.ID.Seq; if it is less, the original
+// patch is returned unchanged.
 func (p *Patch) Rebase(newSeq uint64) *Patch {
-	if newSeq == p.ID.Seq {
+	if newSeq <= p.ID.Seq {
 		return p
 	}
 	sid := p.ID.SessionID

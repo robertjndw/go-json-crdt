@@ -23,7 +23,7 @@ const (
 //	  [op, ...],
 //	  ...
 //	]
-func EncodePatchCompact(patch *Patch) ([]interface{}, error) {
+func EncodePatchCompact(patch *Patch) ([]any, error) {
 	if patch == nil {
 		return nil, fmt.Errorf("patch is nil")
 	}
@@ -32,12 +32,12 @@ func EncodePatchCompact(patch *Patch) ([]interface{}, error) {
 	}
 
 	sid := patch.ID.SessionID
-	header := []interface{}{[]interface{}{patch.ID.SessionID, patch.ID.Seq}}
+	header := []any{[]any{patch.ID.SessionID, patch.ID.Seq}}
 	if patch.Meta != nil {
 		header = append(header, patch.Meta)
 	}
 
-	result := make([]interface{}, 0, len(patch.Ops)+1)
+	result := make([]any, 0, len(patch.Ops)+1)
 	result = append(result, header)
 
 	for _, op := range patch.Ops {
@@ -52,18 +52,18 @@ func EncodePatchCompact(patch *Patch) ([]interface{}, error) {
 }
 
 // DecodePatchCompact decodes a compact JSON-like patch payload into a Patch.
-func DecodePatchCompact(data []interface{}) (*Patch, error) {
+func DecodePatchCompact(data []any) (*Patch, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty compact patch")
 	}
 
-	header, ok := data[0].([]interface{})
+	header, ok := data[0].([]any)
 	if !ok || len(header) == 0 {
 		return nil, fmt.Errorf("invalid compact patch header")
 	}
 
 	idRaw := header[0]
-	idTuple, ok := idRaw.([]interface{})
+	idTuple, ok := idRaw.([]any)
 	if !ok || len(idTuple) != 2 {
 		return nil, fmt.Errorf("invalid compact patch id")
 	}
@@ -80,7 +80,7 @@ func DecodePatchCompact(data []interface{}) (*Patch, error) {
 
 	ops := make([]Operation, 0, len(data)-1)
 	for i := 1; i < len(data); i++ {
-		opRaw, ok := data[i].([]interface{})
+		opRaw, ok := data[i].([]any)
 		if !ok {
 			return nil, fmt.Errorf("invalid operation at index %d", i)
 		}
@@ -109,7 +109,7 @@ func MarshalPatchCompact(patch *Patch) ([]byte, error) {
 
 // UnmarshalPatchCompact deserializes JSON compact patch bytes into a Patch.
 func UnmarshalPatchCompact(data []byte) (*Patch, error) {
-	var compact []interface{}
+	var compact []any
 	if err := json.Unmarshal(data, &compact); err != nil {
 		return nil, err
 	}
@@ -207,12 +207,12 @@ var opFromName = map[string]OpType{
 //	    ...
 //	  ]
 //	}
-func EncodePatchVerbose(patch *Patch) (map[string]interface{}, error) {
+func EncodePatchVerbose(patch *Patch) (map[string]any, error) {
 	if patch == nil {
 		return nil, fmt.Errorf("patch is nil")
 	}
 
-	ops := make([]interface{}, 0, len(patch.Ops))
+	ops := make([]any, 0, len(patch.Ops))
 	for _, op := range patch.Ops {
 		encoded, err := encodeVerboseOp(op)
 		if err != nil {
@@ -221,7 +221,7 @@ func EncodePatchVerbose(patch *Patch) (map[string]interface{}, error) {
 		ops = append(ops, encoded)
 	}
 
-	result := map[string]interface{}{
+	result := map[string]any{
 		"id":  encodeVerboseID(patch.ID),
 		"ops": ops,
 	}
@@ -232,7 +232,7 @@ func EncodePatchVerbose(patch *Patch) (map[string]interface{}, error) {
 }
 
 // DecodePatchVerbose decodes a verbose JSON patch structure into a Patch.
-func DecodePatchVerbose(data map[string]interface{}) (*Patch, error) {
+func DecodePatchVerbose(data map[string]any) (*Patch, error) {
 	idRaw, ok := data["id"]
 	if !ok {
 		return nil, fmt.Errorf("missing 'id' field")
@@ -246,14 +246,14 @@ func DecodePatchVerbose(data map[string]interface{}) (*Patch, error) {
 	if !ok {
 		return nil, fmt.Errorf("missing 'ops' field")
 	}
-	opsArr, ok := opsRaw.([]interface{})
+	opsArr, ok := opsRaw.([]any)
 	if !ok {
 		return nil, fmt.Errorf("'ops' must be an array")
 	}
 
 	ops := make([]Operation, 0, len(opsArr))
 	for i, raw := range opsArr {
-		opMap, ok := raw.(map[string]interface{})
+		opMap, ok := raw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("op %d must be an object", i)
 		}
@@ -282,19 +282,19 @@ func MarshalPatchVerbose(patch *Patch) ([]byte, error) {
 
 // UnmarshalPatchVerbose deserializes verbose JSON bytes into a Patch.
 func UnmarshalPatchVerbose(data []byte) (*Patch, error) {
-	var verbose map[string]interface{}
+	var verbose map[string]any
 	if err := json.Unmarshal(data, &verbose); err != nil {
 		return nil, err
 	}
 	return DecodePatchVerbose(verbose)
 }
 
-func encodeVerboseID(id ID) []interface{} {
-	return []interface{}{id.SessionID, id.Seq}
+func encodeVerboseID(id ID) []any {
+	return []any{id.SessionID, id.Seq}
 }
 
-func decodeVerboseID(v interface{}) (ID, error) {
-	arr, ok := v.([]interface{})
+func decodeVerboseID(v any) (ID, error) {
+	arr, ok := v.([]any)
 	if !ok || len(arr) != 2 {
 		return ZeroID, fmt.Errorf("ID must be [sid, seq]")
 	}
@@ -309,12 +309,12 @@ func decodeVerboseID(v interface{}) (ID, error) {
 	return NewID(sid, seq), nil
 }
 
-func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
+func encodeVerboseOp(op Operation) (map[string]any, error) {
 	name, ok := opNames[op.Op]
 	if !ok {
 		return nil, fmt.Errorf("unsupported op type %d", op.Op)
 	}
-	result := map[string]interface{}{
+	result := map[string]any{
 		"op": name,
 	}
 
@@ -337,16 +337,16 @@ func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
 		result["value"] = encodeVerboseID(op.InsValID)
 	case OpInsObj:
 		result["obj"] = encodeVerboseID(op.Node)
-		tuples := make([]interface{}, 0, len(op.ObjEntries))
+		tuples := make([]any, 0, len(op.ObjEntries))
 		for _, e := range op.ObjEntries {
-			tuples = append(tuples, []interface{}{e.Key, encodeVerboseID(e.Value)})
+			tuples = append(tuples, []any{e.Key, encodeVerboseID(e.Value)})
 		}
 		result["value"] = tuples
 	case OpInsVec:
 		result["obj"] = encodeVerboseID(op.Node)
-		tuples := make([]interface{}, 0, len(op.VecEntries))
+		tuples := make([]any, 0, len(op.VecEntries))
 		for _, e := range op.VecEntries {
-			tuples = append(tuples, []interface{}{e.Index, encodeVerboseID(e.Value)})
+			tuples = append(tuples, []any{e.Index, encodeVerboseID(e.Value)})
 		}
 		result["value"] = tuples
 	case OpInsStr:
@@ -360,7 +360,7 @@ func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
 	case OpInsArr:
 		result["obj"] = encodeVerboseID(op.Node)
 		result["after"] = encodeVerboseID(op.Ref)
-		elements := make([]interface{}, 0, len(op.ArrData))
+		elements := make([]any, 0, len(op.ArrData))
 		for _, id := range op.ArrData {
 			elements = append(elements, encodeVerboseID(id))
 		}
@@ -371,9 +371,9 @@ func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
 		result["value"] = encodeVerboseID(op.UpdArrID)
 	case OpDel:
 		result["obj"] = encodeVerboseID(op.Node)
-		spans := make([]interface{}, 0, len(op.Spans))
+		spans := make([]any, 0, len(op.Spans))
 		for _, s := range op.Spans {
-			spans = append(spans, []interface{}{encodeVerboseID(s.ID), s.Length})
+			spans = append(spans, []any{encodeVerboseID(s.ID), s.Length})
 		}
 		result["what"] = spans
 	case OpNop:
@@ -385,7 +385,7 @@ func encodeVerboseOp(op Operation) (map[string]interface{}, error) {
 	return result, nil
 }
 
-func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
+func decodeVerboseOp(obj map[string]any) (Operation, error) {
 	nameRaw, ok := obj["op"]
 	if !ok {
 		return Operation{}, fmt.Errorf("missing 'op' field")
@@ -452,13 +452,13 @@ func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, fmt.Errorf("ins_obj obj: %w", err)
 		}
-		rawTuples, ok := obj["value"].([]interface{})
+		rawTuples, ok := obj["value"].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_obj value must be array")
 		}
 		entries := make([]ObjEntry, 0, len(rawTuples))
 		for _, item := range rawTuples {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid ins_obj tuple")
 			}
@@ -478,13 +478,13 @@ func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, fmt.Errorf("ins_vec obj: %w", err)
 		}
-		rawTuples, ok := obj["value"].([]interface{})
+		rawTuples, ok := obj["value"].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_vec value must be array")
 		}
 		entries := make([]VecEntry, 0, len(rawTuples))
 		for _, item := range rawTuples {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid ins_vec tuple")
 			}
@@ -540,7 +540,7 @@ func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, fmt.Errorf("ins_arr after: %w", err)
 		}
-		rawElems, ok := obj["value"].([]interface{})
+		rawElems, ok := obj["value"].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_arr value must be array")
 		}
@@ -572,13 +572,13 @@ func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, fmt.Errorf("del obj: %w", err)
 		}
-		rawSpans, ok := obj["what"].([]interface{})
+		rawSpans, ok := obj["what"].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("del what must be array")
 		}
 		spans := make([]IDSpan, 0, len(rawSpans))
 		for _, item := range rawSpans {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid del span")
 			}
@@ -608,58 +608,58 @@ func decodeVerboseOp(obj map[string]interface{}) (Operation, error) {
 	}
 }
 
-func encodeCompactOp(baseSID uint64, op Operation) ([]interface{}, error) {
+func encodeCompactOp(baseSID uint64, op Operation) ([]any, error) {
 	switch op.Op {
 	case OpNewCon:
 		if _, ok := op.Value.(Undefined); ok {
-			return []interface{}{int(OpNewCon)}, nil
+			return []any{int(OpNewCon)}, nil
 		}
 		if idValue, ok := op.Value.(ID); ok {
-			return []interface{}{int(OpNewCon), encodeCompactTimestamp(baseSID, idValue), true}, nil
+			return []any{int(OpNewCon), encodeCompactTimestamp(baseSID, idValue), true}, nil
 		}
-		return []interface{}{int(OpNewCon), encodeCompactConValue(op.Value)}, nil
+		return []any{int(OpNewCon), encodeCompactConValue(op.Value)}, nil
 	case OpNewVal, OpNewObj, OpNewVec, OpNewStr, OpNewBin, OpNewArr:
-		return []interface{}{int(op.Op)}, nil
+		return []any{int(op.Op)}, nil
 	case OpInsVal:
-		return []interface{}{int(OpInsVal), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.InsValID)}, nil
+		return []any{int(OpInsVal), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.InsValID)}, nil
 	case OpInsObj:
-		tuples := make([]interface{}, 0, len(op.ObjEntries))
+		tuples := make([]any, 0, len(op.ObjEntries))
 		for _, entry := range op.ObjEntries {
-			tuples = append(tuples, []interface{}{entry.Key, encodeCompactTimestamp(baseSID, entry.Value)})
+			tuples = append(tuples, []any{entry.Key, encodeCompactTimestamp(baseSID, entry.Value)})
 		}
-		return []interface{}{int(OpInsObj), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
+		return []any{int(OpInsObj), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
 	case OpInsVec:
-		tuples := make([]interface{}, 0, len(op.VecEntries))
+		tuples := make([]any, 0, len(op.VecEntries))
 		for _, entry := range op.VecEntries {
-			tuples = append(tuples, []interface{}{entry.Index, encodeCompactTimestamp(baseSID, entry.Value)})
+			tuples = append(tuples, []any{entry.Index, encodeCompactTimestamp(baseSID, entry.Value)})
 		}
-		return []interface{}{int(OpInsVec), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
+		return []any{int(OpInsVec), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
 	case OpInsStr:
-		return []interface{}{int(OpInsStr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), op.StrData}, nil
+		return []any{int(OpInsStr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), op.StrData}, nil
 	case OpInsBin:
-		return []interface{}{int(OpInsBin), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), base64.StdEncoding.EncodeToString(op.BinData)}, nil
+		return []any{int(OpInsBin), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), base64.StdEncoding.EncodeToString(op.BinData)}, nil
 	case OpInsArr:
-		elements := make([]interface{}, 0, len(op.ArrData))
+		elements := make([]any, 0, len(op.ArrData))
 		for _, id := range op.ArrData {
 			elements = append(elements, encodeCompactTimestamp(baseSID, id))
 		}
-		return []interface{}{int(OpInsArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), elements}, nil
+		return []any{int(OpInsArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), elements}, nil
 	case OpUpdArr:
-		return []interface{}{int(OpUpdArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), encodeCompactTimestamp(baseSID, op.UpdArrID)}, nil
+		return []any{int(OpUpdArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), encodeCompactTimestamp(baseSID, op.UpdArrID)}, nil
 	case OpDel:
-		spans := make([]interface{}, 0, len(op.Spans))
+		spans := make([]any, 0, len(op.Spans))
 		for _, span := range op.Spans {
-			spans = append(spans, []interface{}{encodeCompactTimestamp(baseSID, span.ID), span.Length})
+			spans = append(spans, []any{encodeCompactTimestamp(baseSID, span.ID), span.Length})
 		}
-		return []interface{}{int(OpDel), encodeCompactTimestamp(baseSID, op.Node), spans}, nil
+		return []any{int(OpDel), encodeCompactTimestamp(baseSID, op.Node), spans}, nil
 	case OpNop:
-		return []interface{}{int(OpNop), op.NopLen}, nil
+		return []any{int(OpNop), op.NopLen}, nil
 	default:
 		return nil, fmt.Errorf("unsupported op type %d", op.Op)
 	}
 }
 
-func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
+func decodeCompactOp(baseSID uint64, op []any) (Operation, error) {
 	if len(op) == 0 {
 		return Operation{}, fmt.Errorf("empty operation")
 	}
@@ -718,13 +718,13 @@ func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, err
 		}
-		raw, ok := op[2].([]interface{})
+		raw, ok := op[2].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_obj tuples must be an array")
 		}
 		entries := make([]ObjEntry, 0, len(raw))
 		for _, item := range raw {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid ins_obj tuple")
 			}
@@ -747,13 +747,13 @@ func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, err
 		}
-		raw, ok := op[2].([]interface{})
+		raw, ok := op[2].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_vec tuples must be an array")
 		}
 		entries := make([]VecEntry, 0, len(raw))
 		for _, item := range raw {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid ins_vec tuple")
 			}
@@ -818,7 +818,7 @@ func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, err
 		}
-		raw, ok := op[3].([]interface{})
+		raw, ok := op[3].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("ins_arr values must be an array")
 		}
@@ -856,13 +856,13 @@ func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
 		if err != nil {
 			return Operation{}, err
 		}
-		raw, ok := op[2].([]interface{})
+		raw, ok := op[2].([]any)
 		if !ok {
 			return Operation{}, fmt.Errorf("del spans must be an array")
 		}
 		spans := make([]IDSpan, 0, len(raw))
 		for _, item := range raw {
-			tuple, ok := item.([]interface{})
+			tuple, ok := item.([]any)
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid del span")
 			}
@@ -891,14 +891,14 @@ func decodeCompactOp(baseSID uint64, op []interface{}) (Operation, error) {
 	}
 }
 
-func encodeCompactTimestamp(baseSID uint64, id ID) interface{} {
+func encodeCompactTimestamp(baseSID uint64, id ID) any {
 	if id.SessionID == baseSID {
 		return id.Seq
 	}
-	return []interface{}{id.SessionID, id.Seq}
+	return []any{id.SessionID, id.Seq}
 }
 
-func decodeCompactTimestamp(baseSID uint64, value interface{}) (ID, error) {
+func decodeCompactTimestamp(baseSID uint64, value any) (ID, error) {
 	switch v := value.(type) {
 	case float64:
 		seq, err := asUint64(v)
@@ -912,7 +912,7 @@ func decodeCompactTimestamp(baseSID uint64, value interface{}) (ID, error) {
 		return NewID(baseSID, uint64(v)), nil
 	case uint64:
 		return NewID(baseSID, v), nil
-	case []interface{}:
+	case []any:
 		if len(v) != 2 {
 			return ZeroID, fmt.Errorf("invalid timestamp tuple")
 		}
@@ -930,17 +930,17 @@ func decodeCompactTimestamp(baseSID uint64, value interface{}) (ID, error) {
 	}
 }
 
-func encodeCompactConValue(value interface{}) interface{} {
+func encodeCompactConValue(value any) any {
 	switch v := value.(type) {
 	case []byte:
-		return map[string]interface{}{compactBinMarker: base64.StdEncoding.EncodeToString(v)}
+		return map[string]any{compactBinMarker: base64.StdEncoding.EncodeToString(v)}
 	default:
 		return value
 	}
 }
 
-func decodeCompactConValue(value interface{}) interface{} {
-	obj, ok := value.(map[string]interface{})
+func decodeCompactConValue(value any) any {
+	obj, ok := value.(map[string]any)
 	if !ok {
 		return value
 	}
@@ -959,7 +959,7 @@ func decodeCompactConValue(value interface{}) interface{} {
 	return decoded
 }
 
-func asInt(v interface{}) (int, error) {
+func asInt(v any) (int, error) {
 	switch x := v.(type) {
 	case int:
 		return x, nil
@@ -974,7 +974,7 @@ func asInt(v interface{}) (int, error) {
 	}
 }
 
-func asUint64(v interface{}) (uint64, error) {
+func asUint64(v any) (uint64, error) {
 	switch x := v.(type) {
 	case uint64:
 		return x, nil
