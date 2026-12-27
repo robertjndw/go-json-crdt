@@ -21,8 +21,11 @@ var ErrNotEncodable = errors.New("crdt: value cannot be encoded")
 
 const (
 	maxSafeInteger = 1<<53 - 1 // in JavaScript
-	// maxNesting is the same limit as in encoding/json.
+	// maxNesting is for nodes, and the same limit as in encoding/json.
 	maxNesting = 10000
+	// maxCBORNesting is lower, because WebAssembly has a small stack. Package sync
+	// has the same limit.
+	maxCBORNesting = 1000
 	// maxPrealloc is how many items a decoder allocates before it has seen them.
 	maxPrealloc = 64
 )
@@ -218,7 +221,7 @@ func (w *binWriter) cborInt(n int64) {
 }
 
 func (w *binWriter) cbor(v any, depth int) {
-	if depth > maxNesting {
+	if depth > maxCBORNesting {
 		w.fail()
 	}
 	if w.err != nil {
@@ -316,7 +319,7 @@ func (r *binReader) cborText() string {
 }
 
 func (r *binReader) cbor(depth int) any {
-	if depth > maxNesting {
+	if depth > maxCBORNesting {
 		r.fail()
 		return nil
 	}

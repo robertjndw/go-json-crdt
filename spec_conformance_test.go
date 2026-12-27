@@ -250,8 +250,14 @@ func TestCBOR(t *testing.T) {
 			t.Errorf("%q: accepted as %v", s, v)
 		}
 	}
-	if _, err := UnmarshalCBOR(bytes.Repeat([]byte{0x81}, 1<<20)); err == nil {
-		t.Error("excessive nesting accepted")
+	for levels, valid := range map[int]bool{maxCBORNesting: true, maxCBORNesting + 1: false} {
+		v, err := UnmarshalCBOR(append(bytes.Repeat([]byte{0x81}, levels), 0xf6))
+		if (err == nil) != valid {
+			t.Errorf("decoding %d levels: got %v", levels, err)
+		}
+		if _, err = MarshalCBOR([]any{v}); valid && err == nil {
+			t.Errorf("encoded %d levels", levels+1)
+		}
 	}
 	if _, err := MarshalCBOR(struct{}{}); err == nil {
 		t.Error("struct accepted")
