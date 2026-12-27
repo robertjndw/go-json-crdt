@@ -1,7 +1,6 @@
 package crdt
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -423,22 +422,9 @@ func checkConvergence(t *testing.T, data []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, exp := encodeRoot(t, restored), encodeRoot(t, want); got != exp {
-		t.Fatalf("snapshot round trip changed the state\ngot  %s\nwant %s", got, exp)
+	if got := dumpModel(restored); got != wantDump {
+		t.Fatalf("snapshot round trip changed the state\ngot  %s\nwant %s", got, wantDump)
 	}
-}
-
-func encodeRoot(t *testing.T, m *Model) string {
-	t.Helper()
-	enc, err := EncodeModelVerbose(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(enc["root"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
 }
 
 func TestConvergenceRandom(t *testing.T) {

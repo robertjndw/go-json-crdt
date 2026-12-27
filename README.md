@@ -172,6 +172,34 @@ for _, e := range events {
 }
 ```
 
+### Client and server
+
+Package `sync` connects clients to a central server that can refuse patches, for instance because a field is locked. Clients show their edits immediately and take back only what was refused.
+
+```go
+// Server
+server, err := sync.NewServerSession(crdt.NewServerModel(1), 0)
+commit, err := server.Submit(sessionID, patch, func(paths []observe.Path, p *crdt.Patch) error {
+    if slices.ContainsFunc(paths, lock.Overlaps) {
+        return errLocked
+    }
+    return nil
+})
+switch {
+case err == nil:                                  // broadcast commit to all clients
+case errors.Is(err, sync.ErrRejected):            // tell the author
+case errors.Is(err, sync.ErrMissingDependency):   // undecided, the author sends it again
+}
+
+// Client
+client := sync.NewClientSession(sessionID, snapshot, rev)
+patch, events, err := client.Edit(func(tx *crdt.Tx) error { return tx.StrInsertAt(strID, 0, "Hi") })
+events, err = client.Receive(commit)      // remote patch or confirmation of an own one
+discarded, err := client.Reject(patch.ID) // also drops edits that build on the patch
+```
+
+Messages may be delayed, reordered and duplicated. Every client session needs a fresh random session ID. The package documentation explains the protocol and why the server keeps the IDs assigned by clients. `CausalBuffer` and `CheckDependencies` handle out-of-order patches without a server.
+
 ### Document API Reference
 
 | Method | Description |

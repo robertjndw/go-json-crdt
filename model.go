@@ -64,6 +64,24 @@ func NewServerModel(startTime uint64) *Model {
 	}
 }
 
+// Clone returns an independent copy of the model with the same session ID and
+// clock. Hooks are not copied, and Tick restarts at zero.
+func (m *Model) Clone() *Model {
+	c := &Model{
+		Root:  &ValNode{ID: m.Root.ID, Value: m.Root.Value},
+		Index: &Index{nodes: make(map[ID]Node, m.Index.Len())},
+		Clock: &Clock{SessionID: m.Clock.SessionID, Seq: m.Clock.Seq},
+		Peers: make(map[uint64]uint64, len(m.Peers)),
+	}
+	for id, node := range m.Index.nodes {
+		c.Index.nodes[id] = cloneNode(node)
+	}
+	for sid, seq := range m.Peers {
+		c.Peers[sid] = seq
+	}
+	return c
+}
+
 // View returns the JSON-like view of the document.
 func (m *Model) View() any {
 	return m.Root.View(m.Index)
