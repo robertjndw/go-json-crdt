@@ -27,9 +27,15 @@ func EncodeModelVerbose(m *Model) (map[string]any, error) {
 }
 
 // DecodeModelVerbose decodes a verbose structural JSON map into a Model.
-// The sessionID is used for the local clock.
+// The sessionID is used for the local clock; it may differ from the session that
+// encoded the model, which then becomes a known peer. SessionServer yields a
+// server model.
 func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
-	m := NewModel(sessionID)
+	if sessionID != SessionServer && sessionID < MinSessionID {
+		return nil, fmt.Errorf("session ID %d is reserved", sessionID)
+	}
+	m := NewServerModel(1)
+	m.Clock.SessionID = sessionID
 
 	// Decode clock vector
 	if timeRaw, ok := data["time"]; ok {
@@ -103,31 +109,31 @@ func decodeModelClock(m *Model, raw any) error {
 	if len(arr) == 0 {
 		return nil
 	}
-	// First entry is local clock
-	localArr, ok := arr[0].([]any)
-	if !ok || len(localArr) != 2 {
-		return fmt.Errorf("invalid local clock entry")
-	}
-	seq, err := asUint64(localArr[1])
-	if err != nil {
-		return err
-	}
-	m.Clock.Seq = seq
-	// Remaining entries are peers
-	for i := 1; i < len(arr); i++ {
-		peerArr, ok := arr[i].([]any)
-		if !ok || len(peerArr) != 2 {
-			return fmt.Errorf("invalid peer clock entry %d", i)
+	// The first entry is the encoding session's own clock, i.e. the next unused
+	// sequence number. The others are the last observed one of each peer.
+	for i, entry := range arr {
+		tuple, ok := entry.([]any)
+		if !ok || len(tuple) != 2 {
+			return fmt.Errorf("invalid clock entry %d", i)
 		}
-		sid, err := asUint64(peerArr[0])
+		sid, err := asUint64(tuple[0])
 		if err != nil {
 			return err
 		}
-		peerSeq, err := asUint64(peerArr[1])
+		seq, err := asUint64(tuple[1])
 		if err != nil {
 			return err
 		}
-		m.Peers[sid] = peerSeq
+		if i == 0 {
+			if seq == 0 {
+				continue
+			}
+			seq--
+		}
+		m.Clock.Observe(NewID(sid, seq))
+		if sid != m.Clock.SessionID && seq > m.Peers[sid] {
+			m.Peers[sid] = seq
+		}
 	}
 	return nil
 }
@@ -247,7 +253,11 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 				if c.IsDeleted {
 					chunk["span"] = c.Span
 				} else {
-					chunk["value"] = c.Data
+					chunk["value"] = replaceLoneSurrogates(c.Data)
+					if chunk["value"] != c.Data {
+						// JSON text cannot carry half a surrogate pair.
+						chunk["wtf8"] = base64.StdEncoding.EncodeToString([]byte(c.Data))
+					}
 				}
 				chunks = append(chunks, chunk)
 			}
@@ -418,8 +428,14 @@ func decodeObjNodeVerbose(id ID, data map[string]any, index *Index) (*ObjNode, e
 		if !ok {
 			return nil, fmt.Errorf("obj map must be an object")
 		}
-		for key, childRaw := range mapObj {
-			childMap, ok := childRaw.(map[string]any)
+		// Same order as the encoder, so that a "ref" always follows its target.
+		keys := make([]string, 0, len(mapObj))
+		for key := range mapObj {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			childMap, ok := mapObj[key].(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("obj map value must be a node object")
 			}
@@ -493,6 +509,13 @@ func decodeStrNodeVerbose(id ID, data map[string]any, index *Index) (*StrNode, e
 				s, ok := valRaw.(string)
 				if !ok {
 					return nil, fmt.Errorf("str chunk value must be string")
+				}
+				if raw, ok := chunkMap["wtf8"].(string); ok {
+					b, err := base64.StdEncoding.DecodeString(raw)
+					if err != nil {
+						return nil, fmt.Errorf("str chunk wtf8: %w", err)
+					}
+					s = string(b)
 				}
 				c.Data = s
 				c.Span = utf16Len(s)

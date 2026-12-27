@@ -70,40 +70,33 @@ func (m *Model) View() any {
 }
 
 // Apply applies a JSON CRDT Patch to the model. The patch is applied
-// atomically (all-or-none): if any operation fails, the entire patch is
-// rolled back and the model state is unchanged.
+// atomically (all-or-none): it is validated up front, and applying a valid
+// operation cannot fail, so an error means the model is unchanged.
 // Apply is idempotent - applying the same patch multiple times produces
 // the same result.
 func (m *Model) Apply(patch *Patch) error {
+	if patch == nil {
+		return ErrNilPatch
+	}
+	for _, op := range patch.Ops {
+		if opName(op.Op) == "unknown" {
+			return fmt.Errorf("applying op (ID %s): unknown operation type: %d", op.ID.String(), op.Op)
+		}
+	}
+
 	if m.OnBeforePatch != nil {
 		m.OnBeforePatch(patch)
 	}
 
-	// Snapshot state for rollback (all-or-none atomicity per spec)
-	savedRootValue := m.Root.Value
-	savedSeq := m.Clock.Seq
-	savedTick := m.Tick
-	savedNodes := make(map[ID]Node, m.Index.Len())
-	for id, node := range m.Index.Nodes() {
-		savedNodes[id] = cloneNode(node)
-	}
-	savedPeers := make(map[uint64]uint64, len(m.Peers))
-	for sid, seq := range m.Peers {
-		savedPeers[sid] = seq
-	}
-
-	for _, op := range patch.Ops {
-		if err := m.applyOp(&op); err != nil {
-			// Rollback all changes
-			m.Root.Value = savedRootValue
-			m.Clock.Seq = savedSeq
-			m.Tick = savedTick
-			m.Index.nodes = savedNodes
-			m.Peers = savedPeers
-			return fmt.Errorf("applying op %s (ID %s): %w", opName(op.Op), op.ID.String(), err)
+	for i := range patch.Ops {
+		op := &patch.Ops[i]
+		m.applyOp(op)
+		span := op.Span()
+		if span == 0 {
+			continue // empty insert: consumes no IDs, so there is nothing to observe
 		}
 		// Update clock to observe this operation
-		opEnd := op.ID.Tick(uint64(op.Span() - 1))
+		opEnd := op.ID.Tick(uint64(span - 1))
 		m.Clock.Observe(opEnd)
 		// Track remote peers
 		if op.ID.SessionID != m.Clock.SessionID {
@@ -123,155 +116,145 @@ func (m *Model) Apply(patch *Patch) error {
 }
 
 // applyOp applies a single operation to the model.
-func (m *Model) applyOp(op *Operation) error {
+func (m *Model) applyOp(op *Operation) {
 	switch op.Op {
 	case OpNewCon:
-		return m.applyNewCon(op)
+		m.applyNewCon(op)
 	case OpNewVal:
-		return m.applyNewVal(op)
+		m.applyNewVal(op)
 	case OpNewObj:
-		return m.applyNewObj(op)
+		m.applyNewObj(op)
 	case OpNewVec:
-		return m.applyNewVec(op)
+		m.applyNewVec(op)
 	case OpNewStr:
-		return m.applyNewStr(op)
+		m.applyNewStr(op)
 	case OpNewBin:
-		return m.applyNewBin(op)
+		m.applyNewBin(op)
 	case OpNewArr:
-		return m.applyNewArr(op)
+		m.applyNewArr(op)
 	case OpInsVal:
-		return m.applyInsVal(op)
+		m.applyInsVal(op)
 	case OpInsObj:
-		return m.applyInsObj(op)
+		m.applyInsObj(op)
 	case OpInsVec:
-		return m.applyInsVec(op)
+		m.applyInsVec(op)
 	case OpInsStr:
-		return m.applyInsStr(op)
+		m.applyInsStr(op)
 	case OpInsBin:
-		return m.applyInsBin(op)
+		m.applyInsBin(op)
 	case OpInsArr:
-		return m.applyInsArr(op)
+		m.applyInsArr(op)
 	case OpUpdArr:
-		return m.applyUpdArr(op)
+		m.applyUpdArr(op)
 	case OpDel:
-		return m.applyDel(op)
+		m.applyDel(op)
 	case OpNop:
-		return nil // nop does nothing
-	default:
-		return fmt.Errorf("unknown operation type: %d", op.Op)
+		// nop does nothing
 	}
 }
 
 // --- new operations ---
 
-func (m *Model) applyNewCon(op *Operation) error {
+func (m *Model) applyNewCon(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil // idempotent
+		return // idempotent
 	}
 	node := &ConNode{
 		ID:    op.ID,
 		Value: op.Value,
 	}
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewVal(op *Operation) error {
+func (m *Model) applyNewVal(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := &ValNode{
 		ID:    op.ID,
 		Value: ZeroID, // initial value points to virtual con 0.0
 	}
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewObj(op *Operation) error {
+func (m *Model) applyNewObj(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := NewObjNode(op.ID)
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewVec(op *Operation) error {
+func (m *Model) applyNewVec(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := NewVecNode(op.ID)
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewStr(op *Operation) error {
+func (m *Model) applyNewStr(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := NewStrNode(op.ID)
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewBin(op *Operation) error {
+func (m *Model) applyNewBin(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := NewBinNode(op.ID)
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
-func (m *Model) applyNewArr(op *Operation) error {
+func (m *Model) applyNewArr(op *Operation) {
 	if m.Index.Has(op.ID) {
-		return nil
+		return
 	}
 	node := NewArrNode(op.ID)
 	m.Index.Set(op.ID, node)
-	return nil
 }
 
 // --- ins operations ---
 
-func (m *Model) applyInsVal(op *Operation) error {
+func (m *Model) applyInsVal(op *Operation) {
 	// Special case: the root node (0.0) is not in the index
 	if op.Node.Equal(ZeroID) {
-		return m.applyInsValRoot(op)
+		m.applyInsValRoot(op)
+		return
 	}
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil // node not found, ignore
+		return // node not found, ignore
 	}
 	valNode, ok := n.(*ValNode)
 	if !ok {
-		return nil // wrong type, ignore
+		return // wrong type, ignore
 	}
 	// LWW: new value must be greater than current value AND greater than node ID
 	if op.InsValID.GreaterThan(valNode.Value) && op.InsValID.GreaterThan(valNode.ID) {
 		valNode.Value = op.InsValID
 	}
-	return nil
 }
 
 // applyInsValRoot applies an ins_val specifically to the root node (ID 0.0).
-func (m *Model) applyInsValRoot(op *Operation) error {
+func (m *Model) applyInsValRoot(op *Operation) {
 	// LWW: new value must be greater than current value AND greater than node ID
 	if op.InsValID.GreaterThan(m.Root.Value) && op.InsValID.GreaterThan(m.Root.ID) {
 		m.Root.Value = op.InsValID
 	}
-	return nil
 }
 
-func (m *Model) applyInsObj(op *Operation) error {
+func (m *Model) applyInsObj(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	objNode, ok := n.(*ObjNode)
 	if !ok {
-		return nil
+		return
 	}
 	for _, entry := range op.ObjEntries {
 		// Value must be greater than the node ID
@@ -287,17 +270,16 @@ func (m *Model) applyInsObj(op *Operation) error {
 			objNode.Map[entry.Key] = entry.Value
 		}
 	}
-	return nil
 }
 
-func (m *Model) applyInsVec(op *Operation) error {
+func (m *Model) applyInsVec(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	vecNode, ok := n.(*VecNode)
 	if !ok {
-		return nil
+		return
 	}
 	for _, entry := range op.VecEntries {
 		// Index must be in range [0, 255]
@@ -315,45 +297,45 @@ func (m *Model) applyInsVec(op *Operation) error {
 			vecNode.Map[entry.Index] = entry.Value
 		}
 	}
-	return nil
 }
 
-func (m *Model) applyInsStr(op *Operation) error {
+func (m *Model) applyInsStr(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	strNode, ok := n.(*StrNode)
 	if !ok {
-		return nil
+		return
 	}
 	RGAInsertStr(strNode, op.Ref, op.ID, op.StrData)
-	return nil
 }
 
-func (m *Model) applyInsBin(op *Operation) error {
+func (m *Model) applyInsBin(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	binNode, ok := n.(*BinNode)
 	if !ok {
-		return nil
+		return
 	}
 	RGAInsertBin(binNode, op.Ref, op.ID, op.BinData)
-	return nil
 }
 
-func (m *Model) applyInsArr(op *Operation) error {
+func (m *Model) applyInsArr(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	arrNode, ok := n.(*ArrNode)
 	if !ok {
-		return nil
+		return
 	}
-	// Filter out elements with IDs <= arr.id
+	// Drop elements with IDs <= arr.id. Per the spec's ins_arr routine they are
+	// removed *before* rga.insert() numbers the list, so the survivors take
+	// consecutive IDs from op.ID and the tail of the op's span stays unused.
+	// The outcome depends only on the op, so every replica agrees on it.
 	filteredData := make([]ID, 0, len(op.ArrData))
 	for _, elemID := range op.ArrData {
 		if elemID.GreaterThan(arrNode.ID) {
@@ -361,50 +343,39 @@ func (m *Model) applyInsArr(op *Operation) error {
 		}
 	}
 	if len(filteredData) == 0 {
-		return nil
+		return
 	}
 	RGAInsertArr(arrNode, op.Ref, op.ID, filteredData)
-	return nil
 }
 
-func (m *Model) applyUpdArr(op *Operation) error {
-	n := m.Index.Get(op.Node)
-	if n == nil {
-		return nil
+// applyUpdArr handles upd_arr (opcode 15), an extension that is not part of the
+// JSON CRDT specification. Each array element is treated as an LWW register
+// under the same rule the spec uses for val, obj and vec: the greater value ID
+// wins. An element can therefore not be pointed back at an older node; create a
+// new node instead. Updating a deleted element has no effect.
+//
+// Documents that must stay within the spec can insert val nodes as elements and
+// update those with ins_val.
+func (m *Model) applyUpdArr(op *Operation) {
+	arrNode, ok := m.Index.Get(op.Node).(*ArrNode)
+	if !ok || !op.UpdArrID.GreaterThan(arrNode.ID) {
+		return
 	}
-	arrNode, ok := n.(*ArrNode)
-	if !ok {
-		return nil
-	}
-	if !op.UpdArrID.GreaterThan(arrNode.ID) {
-		return nil
-	}
-	if m.Index.Get(op.UpdArrID) == nil {
-		return nil
-	}
-
 	for _, chunk := range arrNode.Chunks {
-		if chunk.IsDeleted {
+		if chunk.IsDeleted || !chunk.containsID(op.Ref) {
 			continue
 		}
-		if !chunk.containsID(op.Ref) {
-			continue
+		if current := &chunk.Data[op.Ref.Seq-chunk.ID.Seq]; op.UpdArrID.GreaterThan(*current) {
+			*current = op.UpdArrID
 		}
-		offset := int(op.Ref.Seq - chunk.ID.Seq)
-		if offset < 0 || offset >= len(chunk.Data) {
-			return nil
-		}
-		chunk.Data[offset] = op.UpdArrID
-		return nil
+		return
 	}
-
-	return nil
 }
 
-func (m *Model) applyDel(op *Operation) error {
+func (m *Model) applyDel(op *Operation) {
 	n := m.Index.Get(op.Node)
 	if n == nil {
-		return nil
+		return
 	}
 	switch node := n.(type) {
 	case *StrNode:
@@ -413,10 +384,7 @@ func (m *Model) applyDel(op *Operation) error {
 		RGADeleteBin(node, op.Spans)
 	case *ArrNode:
 		RGADeleteArr(node, op.Spans)
-	default:
-		return nil // del only works on RGA nodes
 	}
-	return nil
 }
 
 // opName returns the mnemonic name for an operation type.

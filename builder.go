@@ -117,11 +117,13 @@ func (b *PatchBuilder) SetVec(node ID, entries []VecEntry) {
 }
 
 // InsStr inserts text into a str node after the given reference.
-// Returns the ID of the first inserted character.
+// Returns the ID of the first inserted character, or ref if data is empty, in which
+// case no operation is added.
 func (b *PatchBuilder) InsStr(node ID, ref ID, data string) ID {
+	data = toValidUTF8(data)
 	span := utf16Len(data)
 	if span == 0 {
-		span = 1
+		return ref
 	}
 	id := b.nextID(span)
 	b.ops = append(b.ops, Operation{Op: OpInsStr, ID: id, Node: node, Ref: ref, StrData: data})
@@ -129,11 +131,12 @@ func (b *PatchBuilder) InsStr(node ID, ref ID, data string) ID {
 }
 
 // InsBin inserts binary data into a bin node after the given reference.
-// Returns the ID of the first inserted byte.
+// Returns the ID of the first inserted byte, or ref if data is empty, in which
+// case no operation is added.
 func (b *PatchBuilder) InsBin(node ID, ref ID, data []byte) ID {
 	span := len(data)
 	if span == 0 {
-		span = 1
+		return ref
 	}
 	id := b.nextID(span)
 	b.ops = append(b.ops, Operation{Op: OpInsBin, ID: id, Node: node, Ref: ref, BinData: data})
@@ -141,11 +144,12 @@ func (b *PatchBuilder) InsBin(node ID, ref ID, data []byte) ID {
 }
 
 // InsArr inserts element references into an arr node after the given reference.
-// Returns the ID of the first inserted element.
+// Returns the ID of the first inserted element, or ref if data is empty, in which
+// case no operation is added.
 func (b *PatchBuilder) InsArr(node ID, ref ID, data []ID) ID {
 	span := len(data)
 	if span == 0 {
-		span = 1
+		return ref
 	}
 	id := b.nextID(span)
 	b.ops = append(b.ops, Operation{Op: OpInsArr, ID: id, Node: node, Ref: ref, ArrData: data})

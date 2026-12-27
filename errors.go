@@ -2,6 +2,9 @@ package crdt
 
 import "errors"
 
+// ErrNilPatch is returned when a nil patch is applied.
+var ErrNilPatch = errors.New("crdt: nil patch")
+
 // ErrNodeNotFound is returned when a node ID does not exist in the document index.
 var ErrNodeNotFound = errors.New("crdt: node not found")
 
