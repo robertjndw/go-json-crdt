@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -402,12 +403,18 @@ func TestJavaScriptAPI(t *testing.T) {
 	// Mistakes are exceptions and change nothing.
 	for name, args := range map[string][]any{
 		"strInsert": {text.ID, 99, "x"}, "strDelete": {text.ID, "a", 1}, "objSet": {text.ID, "k", 1},
-		"setRoot": {map[string]any{"$cycle": true}}, "setPresence": {map[string]any{"user": map[string]any{"$cycle": true}}},
 		"objDelete": {"1.1", "k"}, "arrInsert": {"nonsense", 0, 1}, "receive": {1, data{1}}, "resync": {data{1}, 1},
 		"edit": {[]any{map[string]any{"op": "strReplace", "id": text.ID, "offset": 0, "length": 0, "text": "x"}, map[string]any{"op": "?", "id": text.ID}}},
 	} {
 		if err := d.call(b, nil, name, args...); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+	// Overflowing the stack would also be an exception, but break the instance.
+	cycle := map[string]any{"$cycle": true}
+	for name, arg := range map[string]any{"setRoot": cycle, "setPresence": map[string]any{"user": cycle}} {
+		if err := d.call(b, nil, name, arg); err == nil || !strings.Contains(err.Error(), "cyclic") {
+			t.Errorf("%s: got %v", name, err)
 		}
 	}
 	var after map[string]any
