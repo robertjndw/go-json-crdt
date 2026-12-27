@@ -865,6 +865,9 @@ func decodeCompactOp(baseSID uint64, op []any) (Operation, error) {
 		spans := make([]IDSpan, 0, len(raw))
 		for _, item := range raw {
 			tuple, ok := item.([]any)
+			if ok && len(tuple) == 3 { // [sid, seq, length] as in the specification
+				tuple = []any{tuple[:2], tuple[2]}
+			}
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid del span")
 			}

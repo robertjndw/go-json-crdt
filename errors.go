@@ -30,5 +30,9 @@ var ErrSurrogateBoundary = errors.New("crdt: offset inside a surrogate pair")
 // document directly, or calls Flush, instead of only using its Tx.
 var ErrTxInterference = errors.New("crdt: document modified during transaction")
 
+// ErrReservedSession is returned when a session ID below MinSessionID is used for
+// anything but the server.
+var ErrReservedSession = errors.New("crdt: reserved session ID")
+
 // ErrIndexOutOfRange is returned when a vector index is outside the valid range [0, 255].
 var ErrIndexOutOfRange = errors.New("crdt: index out of range [0, 255]")

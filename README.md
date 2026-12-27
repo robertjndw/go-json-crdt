@@ -10,7 +10,7 @@ A Go implementation of the [JSON CRDT specification](https://jsonjoy.com/specs/j
 - Atomic patch application: an invalid patch is rejected before anything changes
 - Idempotent patch application — applying the same patch multiple times is safe
 - High-level `Document` API and a lower-level `Model` API for advanced use
-- Compact and binary patch codecs for patch transport
+- Exchangeable codecs for patches and models, including the binary formats of the specification
 - Document forking for independent editing and later merging
 - UTF-16 aware string operations (matching the spec)
 
@@ -254,6 +254,26 @@ commit, err := server.Edit(history.Restore(old), policy, persist)
 | `ApplyPatch(patch)` | Apply a patch received from another peer |
 | `View()` | Return the current JSON-like state |
 | `Model()` | Access the underlying `Model` for low-level operations |
+
+### Codecs
+
+`PatchCodec` and `ModelCodec` turn patches and complete documents into bytes. Choose one per connection or table; nothing else in this module depends on the format.
+
+| Codec | Format | Keystroke | Document with 50 KB of text |
+|-------|--------|----------:|----------------------------:|
+| `SpecBinaryPatchCodec`, `SpecBinaryModelCodec` | Binary format of the specification | 25 B | 89 KB |
+| `CompactJSONPatchCodec`, `SpecCompactModelCodec` | Compact JSON of the specification | 63 B | 160 KB |
+| `VerboseJSONPatchCodec`, `VerboseJSONModelCodec` | Readable JSON | 127 B | 276 KB |
+| `ZlibCompactPatchCodec` | Compressed compact JSON, not in the specification | 76 B | - |
+
+```go
+var codec crdt.ModelCodec = crdt.SpecBinaryModelCodec{}
+snapshot, err := codec.Encode(doc.Model())
+model, err := codec.Decode(snapshot, sessionID)
+old, err := history.Checkout(checkpoint, entries, rev, codec.Decode)
+```
+
+The functions below are the building blocks of the JSON codecs.
 
 ### Patch Codec API
 
