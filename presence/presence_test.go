@@ -1,0 +1,145 @@
+package presence
+
+import (
+	"errors"
+	"math/rand"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	crdt "github.com/robertjndw/go-json-crdt"
+	"github.com/robertjndw/go-json-crdt/observe"
+)
+
+const alice, bob = crdt.MinSessionID, crdt.MinSessionID + 1
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func store(now *time.Time) *Store {
+	s := NewStore(10 * time.Second)
+	s.now = func() time.Time { return *now }
+	return s
+}
+
+func TestRoundTrip(t *testing.T) {
+	now := time.UnixMilli(1000)
+	a, b := store(&now), store(&now)
+	doc := crdt.NewDocument(alice)
+	id, _, _ := doc.SetRootStr()
+	must(doc.StrInsertAt(id, 0, "hello"))
+	selection := must(crdt.SelectionAt(doc.Model().Index.Get(id), 4, 1))
+	for _, state := range []State{
+		{},
+		{User: map[string]any{"name": "Alice", "color": 7.0}},
+		{Path: observe.Path{}},
+		{User: "x", Path: observe.Path{observe.Key("a"), observe.Index(3)}, Selection: &selection},
+	} {
+		if changed := must(b.Apply(must(a.Set(alice, state)))); !slices.Equal(changed, []uint64{alice}) {
+			t.Errorf("changed %v", changed)
+		}
+		if got := b.Peers()[alice].State; !reflect.DeepEqual(got, state) {
+			t.Errorf("got %+v, want %+v", got, state)
+		}
+	}
+	late := store(&now)
+	must(late.Apply(must(b.Encode())))
+	if !reflect.DeepEqual(late.Peers(), a.Peers()) {
+		t.Errorf("newcomer sees %v, want %v", late.Peers(), a.Peers())
+	}
+}
+
+func TestExpiry(t *testing.T) {
+	now := time.UnixMilli(1000)
+	a, b := store(&now), store(&now)
+	first := must(a.Set(alice, State{User: 1.0}))
+	must(b.Apply(first))
+	now = now.Add(8 * time.Second)
+	must(b.Apply(must(a.Set(alice, State{User: 1.0})))) // sign of life
+	now = now.Add(8 * time.Second)
+	if gone := b.Prune(); gone != nil || len(b.Peers()) != 1 {
+		t.Errorf("too early: %v", gone)
+	}
+	stale := must(b.Encode())
+	now = now.Add(8 * time.Second)
+	if len(b.Peers()) != 0 {
+		t.Error("expired peer is still visible")
+	}
+	if gone := b.Prune(); !slices.Equal(gone, []uint64{alice}) {
+		t.Errorf("got %v", gone)
+	}
+	for _, update := range [][]byte{first, stale} {
+		if changed := must(b.Apply(update)); changed != nil {
+			t.Error("an old message has revived the peer")
+		}
+	}
+	now = now.Add(11 * time.Second)
+	if gone := b.Prune(); gone != nil || len(b.peers) != 0 {
+		t.Errorf("got %v, %d entries left", gone, len(b.peers))
+	}
+	// Everybody has forgotten the version, but the peer itself comes back.
+	if changed := must(b.Apply(must(store(&now).Set(alice, State{})))); len(changed) != 1 {
+		t.Error("peer cannot return")
+	}
+	must(b.Apply(must(b.Leave(alice))))
+	if len(b.Peers()) != 0 {
+		t.Error("peer has not left")
+	}
+}
+
+func TestMessagesInAnyOrder(t *testing.T) {
+	now := time.UnixMilli(1000)
+	for seed := range int64(200) {
+		rng := rand.New(rand.NewSource(seed))
+		stores := map[uint64]*Store{alice: store(&now), bob: store(&now)}
+		var updates [][]byte
+		for i := range 20 {
+			id := uint64(alice + rng.Intn(2))
+			if rng.Intn(5) == 0 {
+				updates = append(updates, must(stores[id].Leave(id)))
+			} else {
+				updates = append(updates, must(stores[id].Set(id, State{User: float64(i)})))
+			}
+		}
+		updates = append(updates, updates[:5]...)
+		for _, s := range stores {
+			rng.Shuffle(len(updates), func(i, j int) { updates[i], updates[j] = updates[j], updates[i] })
+			for _, u := range updates {
+				must(s.Apply(u))
+			}
+		}
+		if a, b := stores[alice].Peers(), stores[bob].Peers(); !reflect.DeepEqual(a, b) {
+			t.Fatalf("seed %d: %v and %v", seed, a, b)
+		}
+	}
+}
+
+func TestApplyFrom(t *testing.T) {
+	now := time.UnixMilli(1000)
+	server := store(&now)
+	update := must(store(&now).Set(alice, State{User: "Alice"}))
+	if _, err := server.ApplyFrom(bob, update); !errors.Is(err, ErrForeignUpdate) || len(server.Peers()) != 0 {
+		t.Errorf("got %v", err)
+	}
+	if changed := must(server.ApplyFrom(alice, update)); len(changed) != 1 {
+		t.Errorf("got %v", changed)
+	}
+	for _, bad := range []any{nil, 1, []any{1}, []any{[]any{"a", 1, nil}}, []any{[]any{1, -1, nil}}, []any{[]any{1, 1, 5}},
+		[]any{[]any{1, 1, []any{nil, 5, nil}}}, []any{[]any{1, 1, []any{nil, []any{nil}, nil}}},
+		[]any{[]any{1, 1, []any{nil, nil, []byte{1}}}}, []any{[]any{1, 1, []any{nil, nil, 1}}}} {
+		if _, err := server.Apply(must(crdt.MarshalCBOR(bad))); !errors.Is(err, ErrInvalidUpdate) {
+			t.Errorf("%v: got %v", bad, err)
+		}
+	}
+	if _, err := server.Apply([]byte{0xff}); err == nil {
+		t.Error("garbage accepted")
+	}
+	if _, err := server.Set(alice, State{User: struct{}{}}); err == nil || server.Peers()[alice].User != "Alice" {
+		t.Errorf("got %v, %v", err, server.Peers())
+	}
+}
