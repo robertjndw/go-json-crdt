@@ -355,10 +355,12 @@ func TestSnapshotKeepsNodesInUse(t *testing.T) {
 }
 
 func TestSubmitRejectsMalformedPatches(t *testing.T) {
-	server, id := newServer("x")
+	_, id := newServer("x")
 	op := func() []crdt.Operation { return []crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "a")} }
 	badID := crdt.NewPatch(crdt.NewID(sid, 100), append(op(), op()...))
 	badID.Ops[1].ID.Seq++
+	deepMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
+	deepMeta.Meta = map[string]any{"a": nested(maxNesting)}
 	for name, p := range map[string]*crdt.Patch{
 		"nil":            nil,
 		"empty":          {ID: crdt.NewID(sid, 100)},
@@ -370,20 +372,22 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 		"too many ops":   crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
 		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
 			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
-		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
-		"huge span":        crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: maxLead + 1}})}),
-		"negative span":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: -1}})}),
-		"deep constant":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: crdt.OpNewCon, ID: crdt.NewID(sid, 100), Value: nested(maxNesting + 1)}}),
-		"deep metadata":    {ID: crdt.NewID(sid, 100), Meta: map[string]any{"a": nested(maxNesting)}, Ops: op()},
-		"inconsistent ID":  badID,
-		"unknown opcode":   crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
+		"too many entries":   crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
+		"huge span":          crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: maxLead + 1}})}),
+		"span after the end": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1<<53), Length: 1}})}),
+		"negative span":      crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: -1}})}),
+		"deep constant":      crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: crdt.OpNewCon, ID: crdt.NewID(sid, 100), Value: nested(maxNesting + 1)}}),
+		"deep metadata":      deepMeta,
+		"inconsistent ID":    badID,
+		"unknown opcode":     crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
 	} {
+		server, _ := newServer("x") // a fresh one: decisions are remembered by patch ID
 		if _, err := submitTo(server, p, nil); !errors.Is(err, ErrRejected) {
 			t.Errorf("%s: got %v", name, err)
 		}
-	}
-	if m, rev := server.Snapshot(); rev != 1 || m.Clock.Seq > 10 {
-		t.Errorf("server changed: rev %d, clock %d", rev, m.Clock.Seq)
+		if m, rev := server.Snapshot(); rev != 1 || m.Clock.Seq > 10 {
+			t.Errorf("%s: server changed: rev %d, clock %d", name, rev, m.Clock.Seq)
+		}
 	}
 	if _, err := NewServerSession(crdt.NewModel(sid), 0); err == nil {
 		t.Error("a client's model must be refused")
@@ -712,7 +716,7 @@ func TestCheckDependencies(t *testing.T) {
 func TestCheckDependenciesOfManyOperations(t *testing.T) {
 	doc := crdt.NewDocument(sid)
 	strID, _, _ := doc.SetRootStr()
-	for i := range 2000 {
+	for i := range 5000 {
 		must(doc.StrInsertAt(strID, i/2, "x"))
 	}
 	first := doc.Model().Index.Get(strID).(*crdt.StrNode).Chunks[0].ID
@@ -725,7 +729,7 @@ func TestCheckDependenciesOfManyOperations(t *testing.T) {
 		if err := CheckDependencies(doc.Model(), crdt.NewPatch(crdt.NewID(sid+1, 100_000), ops)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if took := time.Since(start); took > 2*time.Second { // about 10 ms
+		if took := time.Since(start); took > time.Second { // about 10 ms
 			t.Errorf("%s: took %v", name, took)
 		}
 	}
