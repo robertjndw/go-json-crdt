@@ -151,10 +151,13 @@ func (t *clockTable) decoded(clock ID) bool {
 		t.latest = make(map[uint64]uint64)
 	}
 	latest := clock.Seq
-	if len(t.clocks) == 0 && latest > 0 {
-		latest-- // the first one is the next unused ID
-	}
 	t.clocks = append(t.clocks, clock)
+	if len(t.clocks) == 1 { // the next unused ID
+		if latest == 0 {
+			return true // nothing was created yet
+		}
+		latest--
+	}
 	t.latest[clock.SessionID] = max(t.latest[clock.SessionID], latest)
 	return true
 }

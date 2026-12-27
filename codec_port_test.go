@@ -311,6 +311,25 @@ func TestDecodersRejectNodesAheadOfTheClock(t *testing.T) {
 		}
 	}
 
+	// A next number of 0 means that the session has not created anything, unless
+	// there is another clock for it.
+	for _, tc := range []struct {
+		binary, compact string
+		valid           bool
+	}{
+		{"00000003 10 00 f6 01 808004 00", `[[65536,0],[0,[-1,0],null]]`, false},
+		{"00000005 10 81 10 6161 01 808004 00", `[[65536,0],[4,[-1,0],[[[-1,0],"a"]]]]`, false},
+		{"00000003 20 00 f6 02 808004 00 818004 07", `[[65536,0,65537,7],[0,[-2,0],null]]`, true},
+		{"00000003 20 00 f6 02 808004 00 808004 07", `[[65536,0,65536,7],[0,[-2,0],null]]`, true},
+	} {
+		if _, err := (SpecBinaryModelCodec{}).Decode(unhex(tc.binary), MinSessionID); (err == nil) != tc.valid {
+			t.Errorf("%s: got %v", tc.binary, err)
+		}
+		if _, err := UnmarshalModelCompact([]byte(tc.compact), MinSessionID); (err == nil) != tc.valid {
+			t.Errorf("%s: got %v", tc.compact, err)
+		}
+	}
+
 	// Neither do the encoders write what the decoders refuse.
 	system := NewID(SessionSystem, 5)
 	for name, build := range map[string]func(m *Model){
