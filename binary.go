@@ -38,6 +38,14 @@ type binWriter struct {
 
 func (w *binWriter) fail() { w.err = ErrNotEncodable }
 
+// result returns no data after an error, so that nobody stores half of it.
+func (w *binWriter) result() ([]byte, error) {
+	if w.err != nil {
+		return nil, w.err
+	}
+	return w.b, nil
+}
+
 func (w *binWriter) u8(v byte) { w.b = append(w.b, v) }
 
 // vu57 writes 7 bits per byte, lowest first, and 8 in the last one.
@@ -141,13 +149,22 @@ func (r *binReader) span(v uint64) int {
 // count checks the number of items that follow, each of which takes at least size
 // bytes. That alone does not make it safe to allocate memory for all of them:
 // nested lists can each claim the same bytes. Loops must stop after an error for
-// the same reason.
+// the same reason. Use list where possible.
 func (r *binReader) count(v uint64, size int) int {
 	if v > uint64(len(r.b)/size) {
 		r.fail()
 		return 0
 	}
 	return int(v)
+}
+
+// list reads the given number of items, which count has checked.
+func list[T any](r *binReader, size int, item func() T) []T {
+	out := make([]T, 0, min(size, maxPrealloc))
+	for i := 0; i < size && r.err == nil; i++ {
+		out = append(out, item())
+	}
+	return out
 }
 
 // ---------- CBOR (RFC 8949) ----------
@@ -170,7 +187,7 @@ const (
 func MarshalCBOR(v any) ([]byte, error) {
 	w := &binWriter{}
 	w.cbor(v, 0)
-	return w.b, w.err
+	return w.result()
 }
 
 // UnmarshalCBOR decodes a constant. Like in encoding/json, numbers are float64,
@@ -181,7 +198,10 @@ func UnmarshalCBOR(data []byte) (any, error) {
 	if len(r.b) > 0 {
 		r.fail()
 	}
-	return v, r.err
+	if r.err != nil {
+		return nil, r.err
+	}
+	return v, nil
 }
 
 func (w *binWriter) cborHead(major byte, n uint64) {
@@ -346,15 +366,7 @@ func (r *binReader) cbor(depth int) any {
 	case cborBytes:
 		return append([]byte{}, r.bytes(r.count(n, 1))...)
 	case cborArray:
-		size := r.count(n, 1)
-		out := make([]any, 0, min(size, maxPrealloc))
-		for range size {
-			out = append(out, r.cbor(depth+1))
-			if r.err != nil {
-				return nil
-			}
-		}
-		return out
+		return list(r, r.count(n, 1), func() any { return r.cbor(depth + 1) })
 	case cborMap:
 		size := r.count(n, 2)
 		out := make(map[string]any, min(size, maxPrealloc))

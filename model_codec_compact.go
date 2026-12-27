@@ -18,9 +18,13 @@ import (
 // reached from the root, and the third element 1 of a text chunk marks it as
 // Base64 of WTF-8. JSON has no binary type, so bytes are Base64 strings.
 func EncodeModelCompact(m *Model) ([]any, error) {
-	e := &compactModelEncoder{m: m, clocks: newClockTable(m), visited: make(map[ID]bool)}
+	table, err := newClockTable(m)
+	if err != nil {
+		return nil, err
+	}
+	e := &compactModelEncoder{m: m, clocks: table, visited: make(map[ID]bool)}
 	var clocks []any
-	for _, c := range e.clocks.clocks {
+	for _, c := range table.clocks {
 		clocks = append(clocks, c.SessionID, c.Seq)
 	}
 	doc := []any{clocks, e.node(m.Root.Value)}
@@ -225,6 +229,9 @@ func (d *compactModelDecoder) node(raw any, parent ID) (ID, error) {
 	id, err := d.id(node[1])
 	if err != nil || id.IsZero() {
 		return ZeroID, err
+	}
+	if !d.clocks.covers(id, 1) {
+		return ZeroID, fmt.Errorf("node %v is ahead of its clock", id)
 	}
 	// Children are younger than their parents, so there are no cycles.
 	if !id.GreaterThan(parent) {

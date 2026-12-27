@@ -32,7 +32,7 @@ func (SpecBinaryPatchCodec) Encode(p *Patch) ([]byte, error) {
 	for i := range p.Ops {
 		w.op(&p.Ops[i])
 	}
-	return w.b, w.err
+	return w.result()
 }
 
 type patchWriter struct {
@@ -132,11 +132,7 @@ func (SpecBinaryPatchCodec) Decode(data []byte) (*Patch, error) {
 	r.sid = r.vu57()
 	id := NewID(r.sid, r.vu57())
 	meta := r.cbor(0)
-	n := r.count(r.vu57(), 1)
-	ops := make([]Operation, 0, min(n, maxPrealloc))
-	for i := 0; i < n && r.err == nil; i++ {
-		ops = append(ops, r.op())
-	}
+	ops := list(&r.binReader, r.count(r.vu57(), 1), r.op)
 	if len(r.b) > 0 {
 		r.fail()
 	}
@@ -185,20 +181,16 @@ func (r *patchReader) op() Operation {
 		return InsValOp(node, r.id())
 	case OpInsObj:
 		node := r.id()
-		entries := make([]ObjEntry, 0, r.count(length, 2))
-		for range cap(entries) {
+		return InsObjOp(node, list(&r.binReader, r.count(length, 2), func() ObjEntry {
 			key := r.cborText()
-			entries = append(entries, ObjEntry{Key: key, Value: r.id()})
-		}
-		return InsObjOp(node, entries)
+			return ObjEntry{Key: key, Value: r.id()}
+		}))
 	case OpInsVec:
 		node := r.id()
-		entries := make([]VecEntry, 0, r.count(length, 2))
-		for range cap(entries) {
+		return InsVecOp(node, list(&r.binReader, r.count(length, 2), func() VecEntry {
 			index := int(r.u8())
-			entries = append(entries, VecEntry{Index: index, Value: r.id()})
-		}
-		return InsVecOp(node, entries)
+			return VecEntry{Index: index, Value: r.id()}
+		}))
 	case OpInsStr:
 		node, ref := r.id(), r.id()
 		return InsStrOp(node, ref, toValidUTF8(string(r.bytes(r.count(length, 1)))))
@@ -207,29 +199,19 @@ func (r *patchReader) op() Operation {
 		return InsBinOp(node, ref, append([]byte{}, r.bytes(r.count(length, 1))...))
 	case OpInsArr:
 		node, ref := r.id(), r.id()
-		return InsArrOp(node, ref, r.ids(length))
+		return InsArrOp(node, ref, list(&r.binReader, r.count(length, 1), r.id))
 	case OpUpdArr:
 		node, ref := r.id(), r.id()
 		return UpdArrOp(node, ref, r.id())
 	case OpDel:
 		node := r.id()
-		spans := make([]IDSpan, 0, r.count(length, 2))
-		for range cap(spans) {
+		return DelOp(node, list(&r.binReader, r.count(length, 2), func() IDSpan {
 			id := r.id()
-			spans = append(spans, IDSpan{ID: id, Length: r.span(r.vu57())})
-		}
-		return DelOp(node, spans)
+			return IDSpan{ID: id, Length: r.span(r.vu57())}
+		}))
 	case OpNop:
 		return NopOp(r.span(length))
 	}
 	r.fail()
 	return Operation{}
-}
-
-func (r *patchReader) ids(n uint64) []ID {
-	ids := make([]ID, 0, r.count(n, 1))
-	for range cap(ids) {
-		ids = append(ids, r.id())
-	}
-	return ids
 }

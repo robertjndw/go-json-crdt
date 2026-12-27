@@ -30,6 +30,9 @@ import (
 
 // EncodeModelVerbose encodes a Model into a verbose structural JSON map.
 func EncodeModelVerbose(m *Model) (map[string]any, error) {
+	if m == nil {
+		return nil, ErrNilModel
+	}
 	visited := make(map[ID]bool)
 	result := map[string]any{
 		"time": encodeModelClock(m),

@@ -44,8 +44,13 @@ type clockTable struct {
 	latest map[uint64]uint64 // only for decoding
 }
 
-// newClockTable makes sure that no ID in the model is ahead of its clock.
-func newClockTable(m *Model) *clockTable {
+// newClockTable makes sure that no ID in the model is ahead of its clock. It fails
+// if there are nodes or elements of the system session, which cannot create any.
+func newClockTable(m *Model) (*clockTable, error) {
+	if m == nil {
+		return nil, ErrNilModel
+	}
+	system := false
 	latest := make(map[uint64]uint64, len(m.Peers)+1)
 	for sid, seq := range m.Peers {
 		latest[sid] = seq
@@ -53,6 +58,7 @@ func newClockTable(m *Model) *clockTable {
 	see := func(ids ...ID) {
 		for _, id := range ids {
 			latest[id.SessionID] = max(latest[id.SessionID], id.Seq)
+			system = system || id.SessionID == SessionSystem && !id.IsZero()
 		}
 	}
 	see(m.Root.Value)
@@ -60,7 +66,8 @@ func newClockTable(m *Model) *clockTable {
 		see(id)
 		switch n := node.(type) {
 		case *ConNode:
-			if id, ok := n.Value.(ID); ok {
+			// Any timestamp, even one of the system session.
+			if id, ok := n.Value.(ID); ok && id.SessionID != SessionSystem {
 				see(id)
 			}
 		case *ValNode:
@@ -74,15 +81,19 @@ func newClockTable(m *Model) *clockTable {
 				see(child)
 			}
 		case *StrNode:
-			seeChunks(n.Chunks, see)
+			system = seeChunks(n.Chunks, see) || system
 		case *BinNode:
-			seeChunks(n.Chunks, see)
+			system = seeChunks(n.Chunks, see) || system
 		case *ArrNode:
-			seeChunks(n.Chunks, see)
+			system = seeChunks(n.Chunks, see) || system
 			for _, c := range n.Chunks {
 				see(c.Data...)
 			}
 		}
+	}
+
+	if system {
+		return nil, ErrNotEncodable
 	}
 
 	local := m.Clock.CurrentID()
@@ -101,13 +112,15 @@ func newClockTable(m *Model) *clockTable {
 		t.clocks = append(t.clocks, NewID(sid, latest[sid]))
 		t.index[sid] = len(t.clocks)
 	}
-	return t
+	return t, nil
 }
 
-func seeChunks[T any](chunks []*RGAChunk[T], see func(...ID)) {
+func seeChunks[T any](chunks []*RGAChunk[T], see func(...ID)) (system bool) {
 	for _, c := range chunks {
 		see(c.ID.Tick(uint64(max(c.Span, 1) - 1)))
+		system = system || c.ID.SessionID == SessionSystem
 	}
+	return system
 }
 
 func (t *clockTable) relative(id ID) (index, distance uint64) {
@@ -146,10 +159,12 @@ func (t *clockTable) decoded(clock ID) bool {
 	return true
 }
 
-// covers reports whether a decoded chunk is within the clock of its session. If
-// not, IDs in it would be assigned again.
+// covers reports whether a decoded node or chunk is within the clock of its
+// session. If not, its IDs would be assigned again. The system session has no
+// clock, since it does not create anything.
 func (t *clockTable) covers(id ID, span int) bool {
-	return span <= maxSafeInteger && id.Seq+uint64(max(span, 1)-1) <= t.latest[id.SessionID]
+	latest, ok := t.latest[id.SessionID]
+	return ok && uint64(span) <= maxSafeInteger && id.Seq+uint64(max(span, 1)-1) <= latest
 }
 
 // detachedNodes returns the nodes that have not been visited, parents first.
@@ -195,7 +210,11 @@ type modelWriter struct {
 
 // Encode implements ModelCodec.
 func (SpecBinaryModelCodec) Encode(m *Model) ([]byte, error) {
-	w := &modelWriter{m: m, clocks: newClockTable(m), visited: make(map[ID]bool)}
+	clocks, err := newClockTable(m)
+	if err != nil {
+		return nil, err
+	}
+	w := &modelWriter{m: m, clocks: clocks, visited: make(map[ID]bool)}
 	w.b = make([]byte, 4, 1024)
 	w.node(m.Root.Value, 0)
 	offset := len(w.b) - 4
@@ -224,7 +243,7 @@ func (SpecBinaryModelCodec) Encode(m *Model) ([]byte, error) {
 			w.err = nodes.err
 		}
 	}
-	return w.b, w.err
+	return w.result()
 }
 
 func (w *modelWriter) id(id ID) {
@@ -367,6 +386,9 @@ func (SpecBinaryModelCodec) Decode(data []byte, sessionID uint64) (*Model, error
 		if !r.clocks.decoded(NewID(sid, r.vu57())) {
 			r.fail()
 		}
+		if r.err != nil {
+			return nil, r.err
+		}
 	}
 	rest := r.b
 	r.m = newDecodedModel(sessionID, r.clocks.clocks)
@@ -380,6 +402,9 @@ func (SpecBinaryModelCodec) Decode(data []byte, sessionID uint64) (*Model, error
 		r.b = rest
 		for range r.count(r.vu57(), 2) {
 			r.node(ZeroID, 0)
+			if r.err != nil {
+				return nil, r.err
+			}
 		}
 		if len(r.b) > 0 {
 			r.fail()
@@ -431,7 +456,7 @@ func (r *modelReader) node(parent ID, depth int) ID {
 		return ZeroID
 	}
 	// Children are younger than their parents, so there are no cycles.
-	if r.err != nil || !id.GreaterThan(parent) || nodeType != nodeRef && r.m.Index.Has(id) {
+	if r.err != nil || !r.clocks.covers(id, 1) || !id.GreaterThan(parent) || nodeType != nodeRef && r.m.Index.Has(id) {
 		r.fail()
 		return ZeroID
 	}
@@ -479,7 +504,7 @@ func (r *modelReader) node(parent ID, depth int) ID {
 	case nodeStr:
 		n := NewStrNode(id)
 		r.m.Index.Set(id, n)
-		for range r.count(length, 2) {
+		n.Chunks = list(&r.binReader, r.count(length, 2), func() *RGAChunk[string] {
 			c := &RGAChunk[string]{ID: r.id()}
 			switch {
 			case len(r.b) > 0 && r.b[0] == 0:
@@ -497,12 +522,12 @@ func (r *modelReader) node(parent ID, depth int) ID {
 				c.Span = utf16Len(c.Data)
 			}
 			r.checkChunk(c.ID, c.Span)
-			n.Chunks = append(n.Chunks, c)
-		}
+			return c
+		})
 	case nodeBin:
 		n := NewBinNode(id)
 		r.m.Index.Set(id, n)
-		for range r.count(length, 2) {
+		n.Chunks = list(&r.binReader, r.count(length, 2), func() *RGAChunk[[]byte] {
 			c := &RGAChunk[[]byte]{ID: r.id()}
 			deleted, span := r.b1vu56()
 			c.IsDeleted, c.Span = deleted, r.span(span)
@@ -510,28 +535,21 @@ func (r *modelReader) node(parent ID, depth int) ID {
 				c.Data = append([]byte{}, r.bytes(c.Span)...)
 			}
 			r.checkChunk(c.ID, c.Span)
-			n.Chunks = append(n.Chunks, c)
-		}
+			return c
+		})
 	case nodeArr:
 		n := NewArrNode(id)
 		r.m.Index.Set(id, n)
-		for range r.count(length, 2) {
+		n.Chunks = list(&r.binReader, r.count(length, 2), func() *RGAChunk[[]ID] {
 			c := &RGAChunk[[]ID]{ID: r.id()}
 			deleted, span := r.b1vu56()
 			c.IsDeleted, c.Span = deleted, r.span(span)
 			if !deleted {
-				size := r.count(span, 2)
-				c.Data = make([]ID, 0, min(size, maxPrealloc))
-				for i := 0; i < size && r.err == nil; i++ {
-					c.Data = append(c.Data, r.node(id, depth+1))
-				}
+				c.Data = list(&r.binReader, r.count(span, 2), func() ID { return r.node(id, depth+1) })
 			}
-			n.Chunks = append(n.Chunks, c)
 			r.checkChunk(c.ID, c.Span)
-			if r.err != nil {
-				break
-			}
-		}
+			return c
+		})
 	}
 	return id
 }

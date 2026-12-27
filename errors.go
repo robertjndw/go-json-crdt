@@ -30,6 +30,9 @@ var ErrSurrogateBoundary = errors.New("crdt: offset inside a surrogate pair")
 // document directly, or calls Flush, instead of only using its Tx.
 var ErrTxInterference = errors.New("crdt: document modified during transaction")
 
+// ErrNilModel is returned when a nil model is encoded.
+var ErrNilModel = errors.New("crdt: model is nil")
+
 // ErrReservedSession is returned when a session ID below MinSessionID is used for
 // anything but the server.
 var ErrReservedSession = errors.New("crdt: reserved session ID")

@@ -264,6 +264,135 @@ func TestDecodersRejectChunksAheadOfTheClock(t *testing.T) {
 	}
 }
 
+// The first clock is the next unused ID: a node there would be replaced by the
+// next one that is created. The system session has no nodes but the root.
+func TestDecodersRejectNodesAheadOfTheClock(t *testing.T) {
+	// The next number of 65536 is 10, the latest one of 65537 is 7. IDs are pairs
+	// of an index in this table and the distance to it, 1 and 3 in "13".
+	for _, tc := range []struct {
+		binary, compact string
+		valid           bool
+	}{
+		{"11 00 f6", `[0,[-1,1],null]`, true},
+		{"10 00 f6", `[0,[-1,0],null]`, false},
+		{"20 00 f6", `[0,[-2,0],null]`, true},
+		{"05 00 f6", `[0,[0,5],null]`, false},
+		{"13 41 6161 11 00 f6", `[2,[-1,3],{"a":[0,[-1,1],null]}]`, true},
+		{"13 41 6161 10 00 f6", `[2,[-1,3],{"a":[0,[-1,0],null]}]`, false},
+		{"13 41 6161 10 e0", `[2,[-1,3],{"a":[7,[-1,0]]}]`, false}, // a reference
+		{"13 41 6161 0f e0", `[2,[-1,3],{"a":[7,[0,15]]}]`, false},
+		{"13 01 00 f6", ``, false},
+		{"13 81 12 6161", `[4,[-1,3],[[[-1,2],"a"]]]`, true},
+		{"13 81 00 6161", `[4,[-1,3],[[[0,0],"a"]]]`, false}, // chunks
+		{"13 81 00 00 01", `[4,[-1,3],[[[0,0],1]]]`, false},
+		{"13 81 05 6161", `[4,[-1,3],[[[0,5],"a"]]]`, false},
+		{"13 01 05", `[0,[-1,3],0,[0,5]]`, true}, // a constant may be any timestamp
+	} {
+		root := unhex(tc.binary)
+		data := append([]byte{0, 0, 0, byte(len(root))}, root...)
+		data = append(data, unhex("02 808004 0a 818004 07")...)
+		m, err := SpecBinaryModelCodec{}.Decode(data, MinSessionID)
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: got %v", tc.binary, err)
+		}
+		if err == nil {
+			for id := range m.Index.Nodes() {
+				if !m.Clock.CurrentID().GreaterThan(id) {
+					t.Errorf("%s: node %v is ahead of the clock %v", tc.binary, id, m.Clock)
+				}
+			}
+			must(SpecBinaryModelCodec{}.Encode(m))
+		}
+		if tc.compact == "" {
+			continue
+		}
+		if _, err := UnmarshalModelCompact([]byte("[[65536,10,65537,7],"+tc.compact+"]"), MinSessionID); (err == nil) != tc.valid {
+			t.Errorf("%s: got %v", tc.compact, err)
+		}
+	}
+
+	// Neither do the encoders write what the decoders refuse.
+	system := NewID(SessionSystem, 5)
+	for name, build := range map[string]func(m *Model){
+		"node":  func(m *Model) { m.Root.Value = system; m.Index.Set(system, &ConNode{ID: system}) },
+		"child": func(m *Model) { m.Root.Value = system },
+		"chunk": func(m *Model) {
+			n := NewStrNode(NewID(MinSessionID, 1))
+			n.Chunks = []*RGAChunk[string]{{ID: ZeroID, Data: "a", Span: 1}}
+			m.Root.Value = n.ID
+			m.Index.Set(n.ID, n)
+		},
+	} {
+		for _, c := range []ModelCodec{SpecBinaryModelCodec{}, SpecCompactModelCodec{}} {
+			m := NewModel(MinSessionID)
+			build(m)
+			if data, err := c.Encode(m); !errors.Is(err, ErrNotEncodable) || data != nil {
+				t.Errorf("%T: %s: got %x, %v", c, name, data, err)
+			}
+		}
+	}
+}
+
+func TestEncodersReturnNothingOnError(t *testing.T) {
+	for _, c := range modelCodecs {
+		if data, err := c.Encode(nil); !errors.Is(err, ErrNilModel) || data != nil {
+			t.Errorf("%T: got %q, %v", c, data, err)
+		}
+	}
+	bad := NewDocument(MinSessionID)
+	p := must(bad.SetRoot(struct{}{}))
+	if data, err := (SpecBinaryModelCodec{}).Encode(bad.Model()); err == nil || data != nil {
+		t.Errorf("model: got %x, %v", data, err)
+	}
+	if data, err := (SpecBinaryPatchCodec{}).Encode(p); err == nil || data != nil {
+		t.Errorf("patch: got %x, %v", data, err)
+	}
+	if data, err := MarshalCBOR([]any{1, struct{}{}}); err == nil || data != nil {
+		t.Errorf("CBOR: got %x, %v", data, err)
+	}
+	if v, err := UnmarshalCBOR([]byte{1, 2}); err == nil || v != nil {
+		t.Errorf("CBOR: got %v, %v", v, err)
+	}
+}
+
+// A length is only a claim until the items are there.
+func TestDecodersStopAtTheFirstError(t *testing.T) {
+	const n = 1 << 20
+	length := func() []byte { w := &binWriter{}; w.vu57(n); return w.b }()
+	junk := bytes.Repeat([]byte{0xff}, 3*n)
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	op := func(opcode OpType, ids int) []byte {
+		return join([]byte{1, 1, cborUndefined, 1, byte(opcode) << 3}, length, make([]byte, ids), junk)
+	}
+	model := func(node byte) []byte {
+		root := join([]byte{0x13, node<<5 | 31}, length, junk)
+		return join([]byte{byte(len(root) >> 24), byte(len(root) >> 16), byte(len(root) >> 8), byte(len(root))}, root, unhex("01 808004 14"))
+	}
+	for name, data := range map[string][]byte{
+		"ops":      join([]byte{1, 1, cborUndefined}, length, junk),
+		"ins_obj":  op(OpInsObj, 1),
+		"del":      op(OpDel, 1),
+		"obj":      model(nodeObj),
+		"str":      model(nodeStr),
+		"bin":      model(nodeBin),
+		"arr":      model(nodeArr),
+		"clocks":   join(make([]byte, 4), length, junk),
+		"detached": join(unhex("00000003 00 00 f7 01 808004 14"), length, junk),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err1 := SpecBinaryPatchCodec{}.Decode(data)
+		_, err2 := SpecBinaryModelCodec{}.Decode(data, MinSessionID)
+		runtime.ReadMemStats(&after)
+		if err1 == nil || err2 == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if kb := (after.TotalAlloc - before.TotalAlloc) >> 10; kb > 100 {
+			t.Errorf("%s: allocated %d KB", name, kb)
+		}
+	}
+}
+
 // Arbitrary input must neither crash nor allocate without bounds, and whatever is
 // accepted must survive another round trip.
 func FuzzDecodeBinary(f *testing.F) {
@@ -287,6 +416,11 @@ func FuzzDecodeBinary(f *testing.F) {
 		if m, err := (SpecBinaryModelCodec{}).Decode(data, MinSessionID); err == nil {
 			raw := must(SpecBinaryModelCodec{}.Encode(m))
 			restored := must(SpecBinaryModelCodec{}.Decode(raw, MinSessionID))
+			for id := range m.Index.Nodes() {
+				if !m.Clock.CurrentID().GreaterThan(id) {
+					t.Fatalf("node %v is ahead of the clock %v", id, m.Clock)
+				}
+			}
 			if got, want := dumpModel(restored), dumpModel(m); got != want {
 				t.Fatalf("model: got\n%s, want\n%s", got, want)
 			}
