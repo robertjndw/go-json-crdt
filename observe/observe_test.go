@@ -278,13 +278,13 @@ func normalize(v any) any {
 	return v
 }
 
-// caseDocument resembles a medical case: nested objects with text fields.
-func caseDocument() (doc *crdt.Document, id func(path ...string) crdt.ID) {
+// sampleDocument has nested objects with text fields.
+func sampleDocument() (doc *crdt.Document, id func(path ...string) crdt.ID) {
 	doc = crdt.NewDocument(crdt.MinSessionID)
 	must(doc.Transaction(func(tx *crdt.Tx) error {
 		tx.SetVal(crdt.ZeroID, tx.JSONWithOptions(map[string]any{
-			"diagnosis": "flu",
-			"anamnesis": map[string]any{"q1": map[string]any{"text": "since when?"}, "q2": map[string]any{"text": "fever?"}},
+			"title": "draft",
+			"sections": map[string]any{"s1": map[string]any{"text": "since when?"}, "s2": map[string]any{"text": "fever?"}},
 			"items":     []any{map[string]any{"n": 1.0}, map[string]any{"n": 2.0}},
 		}, crdt.JSONOptions{Kind: func(path []any, v any) crdt.NodeKind { return crdt.KindStr }}))
 		return nil
@@ -305,7 +305,7 @@ func inspect(t *testing.T, doc, author *crdt.Document, fn func(tx *crdt.Tx) erro
 }
 
 func TestInspectPatch(t *testing.T) {
-	doc, id := caseDocument()
+	doc, id := sampleDocument()
 	peer := doc.Fork(crdt.MinSessionID + 1)
 
 	for name, tc := range map[string]struct {
@@ -313,24 +313,24 @@ func TestInspectPatch(t *testing.T) {
 		want []string
 	}{
 		"nested text": {
-			func(tx *crdt.Tx) error { return tx.StrInsertAt(id("anamnesis", "q1", "text"), 0, "x") },
-			[]string{"/anamnesis/q1/text"},
+			func(tx *crdt.Tx) error { return tx.StrInsertAt(id("sections", "s1", "text"), 0, "x") },
+			[]string{"/sections/s1/text"},
 		},
 		"key and text": {
 			func(tx *crdt.Tx) error {
-				return errors.Join(tx.StrDeleteRange(id("diagnosis"), 0, 1), tx.ObjDelete(id("anamnesis"), "q2"))
+				return errors.Join(tx.StrDeleteRange(id("title"), 0, 1), tx.ObjDelete(id("sections"), "s2"))
 			},
-			[]string{"/anamnesis/q2", "/diagnosis"},
+			[]string{"/sections/s2", "/title"},
 		},
 		"new subtree in one patch": {
 			func(tx *crdt.Tx) error {
 				q, text := tx.Obj(), tx.Str()
 				tx.InsStr(text, text, "new")
 				tx.SetObj(q, []crdt.ObjEntry{{Key: "text", Value: text}}) // linked bottom-up
-				tx.SetObj(id("anamnesis"), []crdt.ObjEntry{{Key: "q3", Value: q}})
+				tx.SetObj(id("sections"), []crdt.ObjEntry{{Key: "s3", Value: q}})
 				return nil
 			},
-			[]string{"/anamnesis/q3", "/anamnesis/q3/text"},
+			[]string{"/sections/s3", "/sections/s3/text"},
 		},
 		"new array element": {
 			func(tx *crdt.Tx) error {
@@ -356,34 +356,34 @@ func TestInspectPatch(t *testing.T) {
 // A reference may precede the node it refers to. Creating the node later is what
 // makes the value appear, so a lock has to see it.
 func TestInspectPatchDanglingReference(t *testing.T) {
-	doc, id := caseDocument()
+	doc, id := sampleDocument()
 	index := NewPathIndex(doc.Model())
 	future := crdt.NewID(crdt.MinSessionID+1, 1000)
 	link := crdt.NewPatch(crdt.NewID(crdt.MinSessionID+1, 500), []crdt.Operation{
-		crdt.InsObjOp(id(), []crdt.ObjEntry{{Key: "diagnosis", Value: future}}),
+		crdt.InsObjOp(id(), []crdt.ObjEntry{{Key: "title", Value: future}}),
 	})
 	must(index.Apply(link))
 
 	create := crdt.NewPatch(future, []crdt.Operation{crdt.NewConOp("smuggled")})
-	if got := pathStrings(must(index.InspectPatch(create))); !slices.Equal(got, []string{"/diagnosis"}) {
+	if got := pathStrings(must(index.InspectPatch(create))); !slices.Equal(got, []string{"/title"}) {
 		t.Errorf("got %v", got)
 	}
 	events := must(index.Apply(create))
-	if len(events) != 1 || events[0].Path.String() != "/diagnosis" || events[0].New != "smuggled" {
+	if len(events) != 1 || events[0].Path.String() != "/title" || events[0].New != "smuggled" {
 		t.Errorf("got %+v", events)
 	}
 }
 
 func TestOrphanedEditsAreInvisible(t *testing.T) {
-	doc, id := caseDocument()
+	doc, id := sampleDocument()
 	peer := doc.Fork(crdt.MinSessionID + 1)
-	text := id("anamnesis", "q1", "text")
+	text := id("sections", "s1", "text")
 	index := NewPathIndex(doc.Model())
 
 	late := must(peer.StrInsertAt(text, 0, "too late "))
-	replace := must(doc.BuildPatch(func(tx *crdt.Tx) error { return tx.ObjSet(id(), "anamnesis", "replaced") }))
+	replace := must(doc.BuildPatch(func(tx *crdt.Tx) error { return tx.ObjSet(id(), "sections", "replaced") }))
 	events := must(index.Apply(replace))
-	if len(events) != 1 || events[0].Path.String() != "/anamnesis" || events[0].New != "replaced" {
+	if len(events) != 1 || events[0].Path.String() != "/sections" || events[0].New != "replaced" {
 		t.Errorf("got %+v", events)
 	}
 	if paths := must(index.Paths(text)); len(paths) != 0 {
@@ -398,8 +398,8 @@ func TestOrphanedEditsAreInvisible(t *testing.T) {
 }
 
 func TestTextSpliceCoordinates(t *testing.T) {
-	doc, id := caseDocument()
-	text := id("anamnesis", "q1", "text")
+	doc, id := sampleDocument()
+	text := id("sections", "s1", "text")
 	peer := doc.Fork(crdt.MinSessionID + 1)
 	index := NewPathIndex(doc.Model())
 
@@ -412,7 +412,7 @@ func TestTextSpliceCoordinates(t *testing.T) {
 		t.Fatalf("got %+v", events)
 	}
 	e := events[0]
-	if e.Kind != TextSplice || e.NodeID != text || e.Path.String() != "/anamnesis/q1/text" || e.Offset != 9 || e.DeleteLen != 4 || e.Text != "wann" {
+	if e.Kind != TextSplice || e.NodeID != text || e.Path.String() != "/sections/s1/text" || e.Offset != 9 || e.DeleteLen != 4 || e.Text != "wann" {
 		t.Errorf("got %+v", e)
 	}
 }
@@ -546,17 +546,17 @@ func TestPath(t *testing.T) {
 	if got := p.String(); got != "/a~1b~0c/3/-" {
 		t.Errorf("got %s", got)
 	}
-	lock := Path{Key("anamnesis"), Key("q1")}
+	lock := Path{Key("sections"), Key("s1")}
 	for _, tc := range []struct {
 		path Path
 		want bool
 	}{
 		{Path{}, true},
-		{Path{Key("anamnesis")}, true},
+		{Path{Key("sections")}, true},
 		{lock, true},
 		{lock.with(Key("text")), true},
-		{Path{Key("anamnesis"), Key("q10")}, false},
-		{Path{Key("diagnosis")}, false},
+		{Path{Key("sections"), Key("s10")}, false},
+		{Path{Key("title")}, false},
 	} {
 		if tc.path.Overlaps(lock) != tc.want {
 			t.Errorf("%v overlaps %v: want %v", tc.path, lock, tc.want)
@@ -568,8 +568,8 @@ func TestPath(t *testing.T) {
 }
 
 func BenchmarkKeystroke(b *testing.B) {
-	doc, id := caseDocument()
-	text := id("anamnesis", "q1", "text")
+	doc, id := sampleDocument()
+	text := id("sections", "s1", "text")
 	index := NewPathIndex(doc.Model())
 	for i := 0; i < b.N; i++ {
 		p := must(doc.BuildPatch(func(tx *crdt.Tx) error { return tx.StrInsertAt(text, i, "x") }))

@@ -204,7 +204,7 @@ func TestServerDocument(t *testing.T) {
 
 func TestJSONWithOptions(t *testing.T) {
 	input := map[string]any{
-		"id":    "case-1",
+		"id":    "doc-1",
 		"notes": "Grüße 😀",
 		"empty": "",
 		"score": 3.0,

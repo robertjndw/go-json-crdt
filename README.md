@@ -158,7 +158,7 @@ Package `observe` maps nodes to locations in the JSON view. `InspectPatch` tells
 index := observe.NewPathIndex(doc.Model())
 
 // Server: refuse patches that touch a locked field.
-lock := observe.Path{observe.Key("anamnesis"), observe.Key("q1")}
+lock := observe.Path{observe.Key("sections"), observe.Key("s1")}
 paths, err := index.InspectPatch(patch)
 locked := slices.ContainsFunc(paths, lock.Overlaps)
 
