@@ -40,7 +40,8 @@ type driver struct {
 	out *bufio.Reader
 }
 
-func startDriver(t *testing.T) *driver {
+// build returns the path of Node and the directory of a new build.
+func build(t *testing.T) (node, dir string) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -48,10 +49,15 @@ func startDriver(t *testing.T) *driver {
 		}
 		t.Skip("node is not installed")
 	}
-	dir := t.TempDir()
+	dir = t.TempDir()
 	if out, err := exec.Command("sh", "build.sh", dir).CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	return node, dir
+}
+
+func startDriver(t *testing.T) *driver {
+	node, dir := build(t)
 	cmd := exec.Command(node, "testdata/driver.mjs", dir)
 	cmd.Stderr = os.Stderr
 	in, out := must(cmd.StdinPipe()), must(cmd.StdoutPipe())
@@ -326,6 +332,74 @@ func plain(v any) any {
 		}
 	}
 	return v
+}
+
+func TestLoad(t *testing.T) {
+	node, dir := build(t)
+	if out, err := exec.Command(node, "testdata/load.mjs", dir).CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// Go converts anything to a string, such as undefined to "<undefined>", which must
+// not end up in a document.
+func TestArgumentsOfTheWrongType(t *testing.T) {
+	d := startDriver(t)
+	d.must(0, nil, "create", map[string]any{})
+	var obj, str, arr, bin struct{ ID string }
+	d.must(0, nil, "setRoot", map[string]any{"str": map[string]any{"$text": "abc"}, "arr": []any{1}})
+	d.must(0, &obj, "node", []any{})
+	d.must(0, &str, "node", []any{"str"})
+	d.must(0, &arr, "node", []any{"arr"})
+	bin.ID = str.ID // the bytes are checked first
+	var before, after any
+	d.must(0, &before, "value")
+	var pending []patch
+	d.must(0, &pending, "pending")
+
+	huge := map[string]any{"length": 1e15}
+	op := func(name, id string, fields map[string]any) []any {
+		fields["op"], fields["id"] = name, id
+		return []any{[]any{fields}}
+	}
+	for _, tc := range []struct {
+		method string
+		args   []any
+	}{
+		{"strInsert", []any{str.ID, 0, 5}}, {"strInsert", []any{str.ID, 0, nil}}, {"strInsert", []any{str.ID, 0}},
+		{"strInsert", []any{5, 0, "a"}}, {"strInsert", []any{str.ID, "0", "a"}},
+		{"objSet", []any{obj.ID, 5, 1}}, {"objSet", []any{obj.ID, nil, 1}}, {"objDelete", []any{obj.ID}},
+		{"edit", []any{"ab"}}, {"edit", []any{map[string]any{"length": 1}}}, {"edit", []any{[]any{5}}}, {"edit", []any{[]any{map[string]any{}}}},
+		{"edit", op("arrInsert", arr.ID, map[string]any{"index": 0, "values": "ab"})},
+		{"edit", op("arrInsert", arr.ID, map[string]any{"index": 0, "values": huge})},
+		{"edit", op("binInsert", bin.ID, map[string]any{"offset": 0, "bytes": huge})},
+		{"edit", op("binInsert", bin.ID, map[string]any{"offset": 0, "bytes": []any{1, 2}})},
+		{"value", []any{"str"}}, {"value", []any{[]any{5}}}, {"value", []any{[]any{"arr", "0"}}}, {"node", []any{map[string]any{"length": 0}}},
+		{"receive", []any{1, huge}}, {"receive", []any{1, "abc"}}, {"receive", []any{1}}, {"resync", []any{huge, 1}}, {"resync", []any{nil, 1}}, {"anchorAt", []any{str.ID, 0, "up"}}, {"reject", []any{nil}},
+		{"anchorAt", []any{str.ID, 0, 1}}, {"resolveAnchor", []any{huge}}, {"resolveSelection", []any{"a"}}, {"receivePresence", []any{huge}},
+		{"setPresence", []any{map[string]any{"path": "str"}}}, {"setPresence", []any{map[string]any{"path": huge}}},
+		{"setPresence", []any{map[string]any{"path": []any{true}}}}, {"setPresence", []any{map[string]any{"selection": huge}}},
+	} {
+		err := d.call(0, nil, tc.method, tc.args...)
+		if err == nil || strings.Contains(err.Error(), "runtime error") {
+			t.Errorf("%s%v: got %v", tc.method, tc.args, err)
+		}
+	}
+	for _, options := range []any{map[string]any{"snapshot": huge}, map[string]any{"snapshot": "abc"}, map[string]any{"sessionId": "x"}} {
+		if err := d.call(1, nil, "create", options); err == nil {
+			t.Errorf("create%v: no error", options)
+		}
+	}
+	if d.must(0, &after, "value"); !reflect.DeepEqual(after, before) {
+		t.Errorf("got %v, want %v", after, before)
+	}
+	if d.must(0, &pending, "pending"); len(pending) != 1 {
+		t.Errorf("%d pending edits", len(pending))
+	}
+	var e edit
+	if d.must(0, &e, "strInsert", str.ID, 3, "d"); len(e.Events) != 1 || e.Events[0].Text != "d" {
+		t.Errorf("got %+v", e.Events)
+	}
 }
 
 func TestJavaScriptAPI(t *testing.T) {

@@ -123,7 +123,7 @@ func TestMessagesInAnyOrder(t *testing.T) {
 // What a server accepts from one client has to be readable for all others.
 func TestClientCannotPoisonServer(t *testing.T) {
 	now := time.UnixMilli(1000)
-	const limit = 1<<53 - 1
+	const limit int64 = 1<<53 - 1
 	for _, bad := range []any{
 		[]any{alice, float64(1 << 53), nil}, []any{alice, 1.5, nil}, []any{alice, math.NaN(), nil}, []any{alice, math.Inf(1), nil},
 		[]any{alice, limit, nil}, // leaves no room for Leave
@@ -145,6 +145,83 @@ func TestClientCannotPoisonServer(t *testing.T) {
 	if len(other.Peers()) != 0 {
 		t.Errorf("got %v", other.Peers())
 	}
+}
+
+// The order within an update must not matter either.
+func TestUpdateWithSeveralVersionsOfOnePeer(t *testing.T) {
+	now := time.UnixMilli(1000)
+	entry := func(version int, name string) any { return []any{alice, version, []any{name, nil, nil}} }
+	for _, update := range [][]any{
+		{entry(3, "new"), entry(1, "old"), entry(2, "old")},
+		{entry(1, "old"), entry(3, "new")},
+		{entry(3, "new"), []any{alice, 2, nil}},
+	} {
+		s := store(&now)
+		if changed := must(s.ApplyFrom(alice, must(crdt.MarshalCBOR(update)))); !slices.Equal(changed, []uint64{alice}) {
+			t.Errorf("changed %v", changed)
+		}
+		if got := s.Peers()[alice].User; got != "new" {
+			t.Errorf("%v: got %v", update, got)
+		}
+		s.mu.Lock()
+		if got := s.peers[alice].version; got != 3 {
+			t.Errorf("%v: got version %d", update, got)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// Nobody can change the content of a store from outside, not even by accident
+// while others use it. Fails with the race detector otherwise, too.
+func TestStoreOwnsItsStates(t *testing.T) {
+	now := time.UnixMilli(1000)
+	fresh := func() State {
+		return State{
+			User:      map[string]any{"name": "Alice", "tags": []any{"a", []byte{1}}},
+			Path:      observe.Path{observe.Key("a"), observe.Index(1)},
+			Selection: &crdt.Selection{Anchor: crdt.Anchor{NodeID: crdt.NewID(alice, 1)}},
+		}
+	}
+	change := func(s State) {
+		user := s.User.(map[string]any)
+		user["name"] = "Mallory"
+		user["tags"].([]any)[1].([]byte)[0]++
+		user["tags"].([]any)[0] = "b"
+		s.Path[0] = observe.Key("b")
+		s.Selection.Anchor.NodeID.Seq++
+	}
+	s := store(&now)
+	mine := fresh()
+	must(s.Set(alice, mine))
+	done := make(chan bool)
+	go func() {
+		for range 100 {
+			must(s.Encode())
+			change(s.Peers()[alice].State)
+		}
+		close(done)
+	}()
+	for range 100 {
+		change(mine)
+		change(s.Peers()[alice].State)
+	}
+	<-done
+	if got := s.Peers()[alice].State; !reflect.DeepEqual(got, fresh()) {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// Versions stay readable for others, even after the last possible one.
+func TestLeaveAtTheLastVersion(t *testing.T) {
+	now := time.UnixMilli(1000)
+	s := store(&now)
+	must(s.Apply(must(crdt.MarshalCBOR([]any{[]any{alice, int64(maxInteger), []any{"A", nil, nil}}}))))
+	for range 3 {
+		must(store(&now).Apply(must(s.Leave(alice))))
+		must(store(&now).Apply(must(s.Set(alice, State{}))))
+	}
+	now = time.UnixMilli(maxInteger + 5)
+	must(store(&now).Apply(must(store(&now).Set(bob, State{}))))
 }
 
 func TestReconnectWithSlowClock(t *testing.T) {

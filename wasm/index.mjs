@@ -23,17 +23,27 @@ export function load(source = new URL("./crdt.wasm", import.meta.url)) {
 async function instantiate(source) {
   const go = new globalThis.Go();
   if (source instanceof URL || typeof source === "string") source = await fetch(source);
-  let instance;
-  if (source instanceof WebAssembly.Module) {
-    instance = await WebAssembly.instantiate(source, go.importObject);
-  } else {
-    const bytes = source instanceof Response ? await source.arrayBuffer() : source;
-    ({ instance } = await WebAssembly.instantiate(bytes, go.importObject));
+  if (source instanceof Response) {
+    if (!source.ok) throw new Error(`cannot load ${source.url || "crdt.wasm"}: HTTP status ${source.status}`);
+    source = await source.arrayBuffer();
   }
-  let api;
+  let instance = await WebAssembly.instantiate(source, go.importObject);
+  if (!(instance instanceof WebAssembly.Instance)) ({ instance } = instance); // source was not a Module
+  let api, stopped;
   globalThis.__goJsonCrdtReady = (functions) => (api = functions);
-  go.run(instance); // returns to us when the Go side starts to wait for calls
-  delete globalThis.__goJsonCrdtReady;
+  try {
+    stopped = go.run(instance); // returns to us when the Go side starts to wait for calls
+  } finally {
+    delete globalThis.__goJsonCrdtReady;
+  }
+  if (!api) {
+    await Promise.race([stopped, undefined]); // throws if it has failed already, but does not wait
+    throw new Error("not a build of go-json-crdt");
+  }
+  // Only happens after a crash, for instance without memory. Sessions are lost then,
+  // but load can start again.
+  const reset = () => (ready = undefined);
+  stopped.then(reset, reset);
   return {
     createSession: (options) => new ClientSession(api, options),
   };

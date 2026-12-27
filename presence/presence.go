@@ -32,6 +32,36 @@ type State struct {
 	Selection *crdt.Selection
 }
 
+func (s *State) clone() *State {
+	out := State{User: cloneValue(s.User), Path: slices.Clone(s.Path)}
+	if s.Selection != nil {
+		selection := *s.Selection
+		out.Selection = &selection
+	}
+	return &out
+}
+
+// cloneValue copies whatever can be modified in a value that has a CBOR encoding.
+func cloneValue(v any) any {
+	switch v := v.(type) {
+	case []byte:
+		return slices.Clone(v)
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = cloneValue(v[i])
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key := range v {
+			out[key] = cloneValue(v[key])
+		}
+		return out
+	}
+	return v
+}
+
 // Peer is the state of a peer as known locally.
 type Peer struct {
 	State
@@ -83,9 +113,13 @@ func (s *Store) publish(sessionID uint64, state *State) ([]byte, error) {
 	if state != nil || !ok {
 		version = max(version, uint64(s.now().UnixMilli()))
 	}
+	version = min(version, maxInteger) // others would refuse the update
 	update, err := crdt.MarshalCBOR([]any{encodeEntry(sessionID, version, state)})
 	if err != nil {
 		return nil, err
+	}
+	if state != nil {
+		state = state.clone() // the original belongs to the caller
 	}
 	s.peers[sessionID] = entry{version, state, s.now()}
 	return update, nil
@@ -137,7 +171,9 @@ func (s *Store) apply(update []byte, only *uint64) ([]uint64, error) {
 		if only != nil && e.version == maxInteger {
 			return nil, ErrInvalidUpdate // Leave could not exceed it
 		}
-		received[id] = e
+		if known, ok := received[id]; !ok || e.version > known.version {
+			received[id] = e
+		}
 	}
 
 	s.mu.Lock()
@@ -183,7 +219,7 @@ func (s *Store) Peers() map[uint64]Peer {
 	defer s.mu.Unlock()
 	out := make(map[uint64]Peer)
 	for _, id := range s.active() {
-		out[id] = Peer{*s.peers[id].state, s.peers[id].at}
+		out[id] = Peer{*s.peers[id].state.clone(), s.peers[id].at}
 	}
 	return out
 }

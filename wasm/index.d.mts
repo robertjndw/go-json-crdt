@@ -120,5 +120,5 @@ export interface Crdt {
   createSession(options?: SessionOptions): ClientSession;
 }
 
-/** Loads the WebAssembly module, by default crdt.wasm next to this file. Later calls return the same one. */
+/** Loads the WebAssembly module, by default crdt.wasm next to this file. Later calls return the same one, unless it has crashed. */
 export function load(source?: URL | string | Response | BufferSource | WebAssembly.Module): Promise<Crdt>;

@@ -95,16 +95,18 @@ func function(fn func(args []js.Value) (any, error)) js.Func {
 
 // create(sessionID, snapshot | null, rev, presenceTTL in ms)
 func create(args []js.Value) (any, error) {
-	id, err := strconv.ParseUint(args[0].String(), 10, 64)
+	id, err := strconv.ParseUint(text(args[0]), 10, 64)
 	if err != nil {
 		return nil, err
 	}
 	if id < crdt.MinSessionID || id >= 1<<53 {
 		return nil, crdt.ErrReservedSession
 	}
-	m, err := decodeModel(args[1])
-	if err != nil {
-		return nil, err
+	m := crdt.NewServerModel(1)
+	if v := args[1]; !v.IsNull() && !v.IsUndefined() {
+		if m, err = models.Decode(toBytes(v), crdt.SessionServer); err != nil {
+			return nil, err
+		}
 	}
 	client, err := sync.NewClientSession(id, m, uint64(args[2].Float()))
 	if err != nil {
@@ -120,18 +122,11 @@ func create(args []js.Value) (any, error) {
 	return lastID, nil
 }
 
-func decodeModel(v js.Value) (*crdt.Model, error) {
-	if v.IsNull() || v.IsUndefined() {
-		return crdt.NewServerModel(1), nil
-	}
-	return models.Decode(toBytes(v), crdt.SessionServer)
-}
-
 // edit(operations) applies operations as one patch.
 func (s *session) edit(args []js.Value) (any, error) {
 	p, events, err := s.client.Edit(func(tx *crdt.Tx) error {
-		for i := range args[0].Length() {
-			if err := s.operation(tx, args[0].Index(i)); err != nil {
+		for _, op := range array(args[0]) {
+			if err := s.operation(tx, op); err != nil {
 				return err
 			}
 		}
@@ -149,7 +144,7 @@ func (s *session) edit(args []js.Value) (any, error) {
 }
 
 func (s *session) operation(tx *crdt.Tx, op js.Value) error {
-	name := op.Get("op").String()
+	name := text(op.Get("op"))
 	if name == "setRoot" {
 		id, err := newNode(tx, op.Get("value"), 0)
 		tx.SetVal(crdt.ZeroID, id)
@@ -162,16 +157,16 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 	number := func(name string) int { return op.Get(name).Int() }
 	switch name {
 	case "strReplace":
-		return tx.StrReplaceRange(id, number("offset"), number("length"), op.Get("text").String())
+		return tx.StrReplaceRange(id, number("offset"), number("length"), text(op.Get("text")))
 	case "binInsert":
 		return tx.BinInsertAt(id, number("offset"), toBytes(op.Get("bytes")))
 	case "binDelete":
 		return tx.BinDeleteRange(id, number("offset"), number("length"))
 	case "arrInsert":
-		values := op.Get("values")
-		ids := make([]crdt.ID, values.Length())
+		values := array(op.Get("values"))
+		ids := make([]crdt.ID, len(values))
 		for i := range ids {
-			if ids[i], err = newNode(tx, values.Index(i), 0); err != nil {
+			if ids[i], err = newNode(tx, values[i], 0); err != nil {
 				return err
 			}
 		}
@@ -179,7 +174,7 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 	case "arrDelete":
 		return tx.ArrDeleteRange(id, number("index"), number("length"))
 	case "objDelete":
-		return tx.ObjDelete(id, op.Get("key").String())
+		return tx.ObjDelete(id, text(op.Get("key")))
 	case "objSet", "vecSet":
 		node := s.client.Model().Index.Get(id)
 		if node == nil {
@@ -192,7 +187,7 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 		switch node.(type) {
 		case *crdt.ObjNode:
 			if name == "objSet" {
-				tx.SetObj(id, []crdt.ObjEntry{{Key: op.Get("key").String(), Value: value}})
+				tx.SetObj(id, []crdt.ObjEntry{{Key: text(op.Get("key")), Value: value}})
 				return nil
 			}
 		case *crdt.VecNode:
@@ -239,12 +234,12 @@ func newNode(tx *crdt.Tx, v js.Value, depth int) (crdt.ID, error) {
 	if isBytes(v) {
 		return tx.Con(toBytes(v)), nil
 	}
-	if text := v.Get("crdtText"); text.Type() == js.TypeString {
+	if s := v.Get("crdtText"); s.Type() == js.TypeString {
 		id := tx.Str()
-		tx.InsStr(id, id, text.String())
+		tx.InsStr(id, id, s.String())
 		return id, nil
 	}
-	if js.Global().Get("Array").Call("isArray", v).Bool() {
+	if isArray(v) {
 		id := tx.Arr()
 		items := make([]crdt.ID, v.Length())
 		for i := range items {
@@ -297,7 +292,7 @@ func (s *session) reject(args []js.Value) (any, error) {
 }
 
 func (s *session) resync(args []js.Value) (any, error) {
-	m, err := decodeModel(args[0])
+	m, err := models.Decode(toBytes(args[0]), crdt.SessionServer)
 	if err != nil {
 		return nil, err
 	}
@@ -339,12 +334,11 @@ func (s *session) find(path js.Value) crdt.Node {
 		}
 	}
 	n := next(m.Root.Value)
-	for i := range path.Length() {
-		seg := path.Index(i)
+	for _, seg := range array(path) {
 		var child crdt.ID
 		switch n := n.(type) {
 		case *crdt.ObjNode:
-			child = n.Map[seg.String()]
+			child = n.Map[text(seg)]
 		case *crdt.VecNode:
 			child = n.Map[seg.Int()]
 		case *crdt.ArrNode:
@@ -401,8 +395,12 @@ func (s *session) anchorAt(args []js.Value) (any, error) {
 		return nil, err
 	}
 	bias := crdt.BiasLeft
-	if args[2].String() == "right" {
+	switch text(args[2]) {
+	case "left":
+	case "right":
 		bias = crdt.BiasRight
+	default:
+		return nil, errors.New("bias must be left or right")
 	}
 	a, err := crdt.AnchorAt(n, args[1].Int(), bias)
 	if err != nil {
@@ -454,11 +452,11 @@ func (s *session) setPresence(args []js.Value) (any, error) {
 	}
 	if path := args[0].Get("path"); path.Truthy() {
 		state.Path = observe.Path{}
-		for i := range path.Length() {
-			if seg := path.Index(i); seg.Type() == js.TypeNumber {
+		for _, seg := range array(path) {
+			if seg.Type() == js.TypeNumber {
 				state.Path = append(state.Path, observe.Index(seg.Int()))
 			} else {
-				state.Path = append(state.Path, observe.Key(seg.String()))
+				state.Path = append(state.Path, observe.Key(text(seg)))
 			}
 		}
 	}
@@ -591,7 +589,7 @@ func toConstant(v js.Value, depth int) any {
 		if isBytes(v) {
 			return toBytes(v)
 		}
-		if js.Global().Get("Array").Call("isArray", v).Bool() {
+		if isArray(v) {
 			out := make([]any, v.Length())
 			for i := range out {
 				out[i] = toConstant(v.Index(i), depth+1)
@@ -611,14 +609,41 @@ func toConstant(v js.Value, depth int) any {
 
 func isBytes(v js.Value) bool { return v.InstanceOf(js.Global().Get("Uint8Array")) }
 
+func isArray(v js.Value) bool { return js.Global().Get("Array").Call("isArray", v).Bool() }
+
+// The following functions panic if v has another type, which function turns into
+// an error. The methods of js.Value are not strict enough: String converts
+// undefined to "<undefined>", and any object can claim to have a huge length.
+
+func text(v js.Value) string {
+	if v.Type() != js.TypeString {
+		panic(errors.New("expected a string, not " + v.Type().String()))
+	}
+	return v.String()
+}
+
+func array(v js.Value) []js.Value {
+	if !isArray(v) {
+		panic(errors.New("expected an array"))
+	}
+	out := make([]js.Value, v.Length())
+	for i := range out {
+		out[i] = v.Index(i)
+	}
+	return out
+}
+
 func toBytes(v js.Value) []byte {
+	if !isBytes(v) {
+		panic(errors.New("expected a Uint8Array"))
+	}
 	b := make([]byte, v.Get("length").Int())
 	js.CopyBytesToGo(b, v)
 	return b
 }
 
 func parseID(v js.Value) (crdt.ID, error) {
-	sid, seq, _ := strings.Cut(v.String(), ".")
+	sid, seq, _ := strings.Cut(text(v), ".")
 	a, err1 := strconv.ParseUint(sid, 10, 64)
 	b, err2 := strconv.ParseUint(seq, 10, 64)
 	return crdt.NewID(a, b), errors.Join(err1, err2)

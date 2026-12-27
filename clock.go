@@ -3,7 +3,10 @@
 // that can be concurrently edited by multiple clients and merged deterministically.
 package crdt
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // MinSessionID is the minimum session ID that can be assigned to a client.
 // Session IDs below this value are reserved for internal use.
@@ -81,7 +84,10 @@ func (a ID) Tick(delta uint64) ID {
 
 // String returns a human-readable representation of the logical timestamp.
 func (a ID) String() string {
-	return fmt.Sprintf("%d.%d", a.SessionID, a.Seq)
+	b := make([]byte, 0, 41) // two numbers of up to 20 digits
+	b = strconv.AppendUint(b, a.SessionID, 10)
+	b = append(b, '.')
+	return string(strconv.AppendUint(b, a.Seq, 10))
 }
 
 // Clock represents a logical clock for a single session in a JSON CRDT document.
