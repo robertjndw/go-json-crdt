@@ -18,8 +18,12 @@ var ErrMissingDependency = errors.New("sync: patch depends on a patch that has n
 var ErrBufferFull = errors.New("sync: too many patches waiting for their dependencies")
 
 // CheckDependencies returns ErrMissingDependency unless everything the patch
-// refers to exists in the model or is created by the patch itself.
+// refers to exists in the model or is created by the patch itself. It returns
+// ErrInvalidPatch if waiting would not help, because the patch is malformed.
 func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPatch, err)
+	}
 	created := make(map[crdt.ID]bool)
 	inserted := make(map[crdt.ID][]crdt.IDSpan)
 
@@ -33,12 +37,8 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 	existing := make(map[crdt.ID][]crdt.IDSpan)
 	lookups := make(map[crdt.ID]int)
 	needElements := func(node crdt.ID, spans ...crdt.IDSpan) error {
-		want := crdt.NormalizeSpans(spans)
-		missing := 0
-		for _, s := range want {
-			missing += s.Length - covered(s, inserted[node])
-		}
-		if missing == 0 {
+		missing := without(crdt.NormalizeSpans(spans), inserted[node])
+		if len(missing) == 0 {
 			return nil
 		}
 		var chunks chunkList
@@ -53,27 +53,31 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 		default:
 			return nil // not a sequence: the operation has no effect anywhere
 		}
-		if lookups[node]++; lookups[node] <= 4 {
-			chunks(func(s crdt.IDSpan) { missing -= covered(s, want) })
-		} else {
-			if existing[node] == nil && chunks != nil {
-				var all []crdt.IDSpan
-				chunks(func(s crdt.IDSpan) { all = append(all, s) })
-				existing[node] = crdt.NormalizeSpans(all)
+		if chunks != nil {
+			found := existing[node]
+			if lookups[node]++; found == nil {
+				all := lookups[node] > 4
+				chunks(func(s crdt.IDSpan) {
+					if all || overlapsAny(s, missing) {
+						found = append(found, s)
+					}
+				})
+				found = crdt.NormalizeSpans(found)
+				if all {
+					existing[node] = found
+				}
 			}
-			for _, s := range want {
-				missing -= covered(s, existing[node])
-			}
+			missing = without(missing, found)
 		}
-		if missing > 0 {
-			return fmt.Errorf("%w: %d elements of %v", ErrMissingDependency, missing, node)
+		if len(missing) > 0 {
+			return fmt.Errorf("%w: element %v of %v", ErrMissingDependency, missing[0].ID, node)
 		}
 		return nil
 	}
 
 	for i := range p.Ops {
 		op := &p.Ops[i]
-		if op.Op <= crdt.OpNewArr {
+		if op.Op >= crdt.OpNewCon && op.Op <= crdt.OpNewArr {
 			created[op.ID] = true
 			continue
 		}
@@ -126,41 +130,50 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 	return nil
 }
 
-// overlap returns the number of IDs that two spans have in common.
-func overlap(a, b crdt.IDSpan) int {
-	if a.ID.SessionID != b.ID.SessionID || a.Length <= 0 || b.Length <= 0 {
-		return 0
-	}
-	start := max(a.ID.Seq, b.ID.Seq)
-	end := min(a.ID.Seq+uint64(a.Length), b.ID.Seq+uint64(b.Length))
-	if start >= end {
-		return 0
-	}
-	return int(end - start)
+// overlaps reports whether two spans have IDs in common.
+func overlaps(a, b crdt.IDSpan) bool {
+	return a.ID.SessionID == b.ID.SessionID && a.Length > 0 && b.Length > 0 &&
+		a.ID.Seq < b.ID.Seq+uint64(b.Length) && b.ID.Seq < a.ID.Seq+uint64(a.Length)
 }
 
-// covered returns how many IDs of s are in spans, which must be sorted by session
-// and sequence number, and not overlap.
-func covered(s crdt.IDSpan, spans []crdt.IDSpan) int {
-	// First span that ends after s starts.
-	i, _ := slices.BinarySearchFunc(spans, s, func(a, s crdt.IDSpan) int {
-		if a.ID.SessionID != s.ID.SessionID {
-			return cmp.Compare(a.ID.SessionID, s.ID.SessionID)
+// search returns the index of the first span that ends after id. Here and below,
+// spans must be sorted by session and sequence number, and not overlap.
+func search(spans []crdt.IDSpan, id crdt.ID) int {
+	i, _ := slices.BinarySearchFunc(spans, id, func(s crdt.IDSpan, id crdt.ID) int {
+		if s.ID.SessionID != id.SessionID {
+			return cmp.Compare(s.ID.SessionID, id.SessionID)
 		}
-		if a.ID.Seq+uint64(a.Length) <= s.ID.Seq {
+		if s.ID.Seq+uint64(s.Length) <= id.Seq {
 			return -1
 		}
 		return 1
 	})
-	n := 0
-	for ; i < len(spans); i++ {
-		both := overlap(s, spans[i])
-		if both == 0 {
-			break
+	return i
+}
+
+func overlapsAny(s crdt.IDSpan, spans []crdt.IDSpan) bool {
+	i := search(spans, s.ID)
+	return i < len(spans) && overlaps(s, spans[i])
+}
+
+// without returns what is left of spans after removing the IDs in others.
+func without(spans, others []crdt.IDSpan) []crdt.IDSpan {
+	var out []crdt.IDSpan
+	for _, s := range spans {
+		for i := search(others, s.ID); i < len(others) && overlaps(s, others[i]); i++ {
+			o := others[i]
+			if o.ID.Seq > s.ID.Seq {
+				out = append(out, crdt.IDSpan{ID: s.ID, Length: int(o.ID.Seq - s.ID.Seq)})
+			}
+			// Continue behind o; nothing is left if the length is not positive.
+			skip := o.ID.Seq + uint64(o.Length) - s.ID.Seq
+			s = crdt.IDSpan{ID: s.ID.Tick(skip), Length: s.Length - int(skip)}
 		}
-		n += both
+		if s.Length > 0 {
+			out = append(out, s)
+		}
 	}
-	return n
+	return out
 }
 
 // chunkList calls a function with the IDs of every chunk.
@@ -202,11 +215,8 @@ func (b *CausalBuffer) Held() int { return len(b.held) }
 // Apply applies the patch, followed by all held patches that it unblocks. It
 // returns the applied patches in order; the result is empty if p is held back.
 func (b *CausalBuffer) Apply(p *crdt.Patch) (applied []*crdt.Patch, err error) {
-	if p == nil {
-		return nil, crdt.ErrNilPatch
-	}
 	if err := CheckDependencies(b.model, p); err != nil {
-		if b.Strict {
+		if b.Strict || !errors.Is(err, ErrMissingDependency) {
 			return nil, err
 		}
 		if slices.ContainsFunc(b.held, func(h *crdt.Patch) bool { return h.ID == p.ID }) {
@@ -268,7 +278,7 @@ func RebaseBatch(patches []*crdt.Patch, newSeq uint64) []*crdt.Patch {
 	for i, p := range patches {
 		out[i] = p.RewriteTime(func(id crdt.ID) crdt.ID {
 			for _, m := range moves {
-				if overlap(m.from, crdt.IDSpan{ID: id, Length: 1}) == 1 {
+				if overlaps(m.from, crdt.IDSpan{ID: id, Length: 1}) {
 					return crdt.NewID(id.SessionID, m.to+id.Seq-m.from.ID.Seq)
 				}
 			}
@@ -283,7 +293,7 @@ func dependsOn(p *crdt.Patch, others []*crdt.Patch) bool {
 	found := false
 	p.RewriteTime(func(id crdt.ID) crdt.ID { // visits every ID in the patch
 		for _, o := range others {
-			found = found || overlap(crdt.IDSpan{ID: o.ID, Length: o.TotalSpan()}, crdt.IDSpan{ID: id, Length: 1}) == 1
+			found = found || overlaps(crdt.IDSpan{ID: o.ID, Length: o.TotalSpan()}, crdt.IDSpan{ID: id, Length: 1})
 		}
 		return id
 	})

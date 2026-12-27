@@ -3,6 +3,7 @@ package crdt
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -464,6 +465,36 @@ func mustPatch(p *Patch, err error) *Patch {
 		panic(err)
 	}
 	return p
+}
+
+// The lengths of the spans add up to 1<<64, which overflows to 0.
+func TestDeleteHugeSpans(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	strID, _, _ := doc.SetRootStr()
+	p, _ := doc.StrInsertAt(strID, 0, "abcd")
+	spans := []IDSpan{{ID: p.ID.Tick(1), Length: 2}}
+	for i := range uint64(2) {
+		spans = append(spans, IDSpan{ID: NewID(MinSessionID+1+i, 1), Length: math.MaxInt})
+	}
+	if err := doc.ApplyPatch(NewPatch(NewID(MinSessionID+9, 100), []Operation{DelOp(strID, spans)})); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.View(); got != "ad" {
+		t.Errorf("got %q", got)
+	}
+
+	at := func(seq uint64, length int) IDSpan { return IDSpan{ID: NewID(MinSessionID, seq), Length: length} }
+	for name, tc := range map[string]struct{ in, want []IDSpan }{
+		"adjacent":    {[]IDSpan{at(5, 2), at(1, 4)}, []IDSpan{at(1, 6)}},
+		"overlapping": {[]IDSpan{at(1, 4), at(3, 4)}, []IDSpan{at(1, 6)}},
+		"contained":   {[]IDSpan{at(1, 9), at(3, 4)}, []IDSpan{at(1, 9)}},
+		"apart":       {[]IDSpan{at(1, 1), at(3, 1), at(9, 0)}, []IDSpan{at(1, 1), at(3, 1)}},
+		"too long":    {[]IDSpan{at(1, math.MaxInt), at(5, math.MaxInt)}, []IDSpan{at(1, math.MaxInt), at(1+math.MaxInt, 4)}},
+	} {
+		if got := NormalizeSpans(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
 }
 
 func TestDeleteSpanOutOfSequenceOrder(t *testing.T) {
