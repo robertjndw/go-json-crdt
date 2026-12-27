@@ -74,6 +74,9 @@ func (b data) MarshalJSON() ([]byte, error) {
 }
 
 func (b *data) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return nil
+	}
 	var v struct {
 		Bytes *[]byte `json:"$bytes"`
 	}
@@ -399,6 +402,7 @@ func TestJavaScriptAPI(t *testing.T) {
 	// Mistakes are exceptions and change nothing.
 	for name, args := range map[string][]any{
 		"strInsert": {text.ID, 99, "x"}, "strDelete": {text.ID, "a", 1}, "objSet": {text.ID, "k", 1},
+		"setRoot": {map[string]any{"$cycle": true}}, "setPresence": {map[string]any{"user": map[string]any{"$cycle": true}}},
 		"objDelete": {"1.1", "k"}, "arrInsert": {"nonsense", 0, 1}, "receive": {1, data{1}}, "resync": {data{1}, 1},
 		"edit": {[]any{map[string]any{"op": "strReplace", "id": text.ID, "offset": 0, "length": 0, "text": "x"}, map[string]any{"op": "?", "id": text.ID}}},
 	} {
@@ -409,6 +413,17 @@ func TestJavaScriptAPI(t *testing.T) {
 	var after map[string]any
 	if d.must(b, &after, "value"); !reflect.DeepEqual(after, view) {
 		t.Errorf("got %v", after)
+	}
+	// A key that is special in JavaScript, and peers that never expire.
+	d.must(a, nil, "setRoot", map[string]any{"__proto__": 1})
+	if d.must(a, &view, "value"); view["__proto__"] != 1.0 {
+		t.Errorf("got %v", view)
+	}
+	d.must(2, nil, "create", map[string]any{"presenceTtl": 1e300})
+	d.must(a, &update, "setPresence", map[string]any{})
+	d.must(2, nil, "receivePresence", update)
+	if d.must(2, &peers, "peers"); len(peers) != 1 {
+		t.Errorf("got %+v", peers)
 	}
 	d.must(b, nil, "destroy")
 	if err := d.call(b, nil, "value"); err == nil {

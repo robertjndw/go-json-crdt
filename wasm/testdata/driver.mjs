@@ -13,6 +13,10 @@ const sessions = new Map();
 const decode = (_, v) => {
   if (typeof v?.$bytes === "string") return new Uint8Array(Buffer.from(v.$bytes, "base64"));
   if (typeof v?.$text === "string") return new Text(v.$text);
+  if (v?.$cycle) {
+    const cycle = {};
+    return (cycle.self = cycle);
+  }
   return v;
 };
 const encode = (_, v) => (v instanceof Uint8Array ? { $bytes: Buffer.from(v).toString("base64") } : v);

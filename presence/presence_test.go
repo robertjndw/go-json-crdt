@@ -2,6 +2,7 @@ package presence
 
 import (
 	"errors"
+	"math"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -116,6 +117,45 @@ func TestMessagesInAnyOrder(t *testing.T) {
 		if a, b := stores[alice].Peers(), stores[bob].Peers(); !reflect.DeepEqual(a, b) {
 			t.Fatalf("seed %d: %v and %v", seed, a, b)
 		}
+	}
+}
+
+// What a server accepts from one client has to be readable for all others.
+func TestClientCannotPoisonServer(t *testing.T) {
+	now := time.UnixMilli(1000)
+	const limit = 1<<53 - 1
+	for _, bad := range []any{
+		[]any{alice, float64(1 << 53), nil}, []any{alice, 1.5, nil}, []any{alice, math.NaN(), nil}, []any{alice, math.Inf(1), nil},
+		[]any{alice, limit, nil}, // leaves no room for Leave
+		[]any{alice, 1, []any{nil, []any{float64(1 << 53)}, nil}}, []any{alice, 1, []any{nil, []any{0.5}, nil}},
+	} {
+		if _, err := store(&now).ApplyFrom(alice, must(crdt.MarshalCBOR([]any{bad}))); !errors.Is(err, ErrInvalidUpdate) {
+			t.Errorf("%v: got %v", bad, err)
+		}
+	}
+
+	server, other := store(&now), store(&now)
+	last := must(crdt.MarshalCBOR([]any{[]any{alice, limit - 1, []any{"A", []any{limit}, nil}}}))
+	must(server.ApplyFrom(alice, last))
+	must(other.Apply(must(server.Encode())))
+	if len(other.Peers()) != 1 {
+		t.Errorf("got %v", other.Peers())
+	}
+	must(other.Apply(must(server.Leave(alice))))
+	if len(other.Peers()) != 0 {
+		t.Errorf("got %v", other.Peers())
+	}
+}
+
+func TestReconnectWithSlowClock(t *testing.T) {
+	serverTime := time.UnixMilli(1_000_000)
+	clientTime := serverTime.Add(-8 * time.Second)
+	server := store(&serverTime)
+	must(server.ApplyFrom(alice, must(store(&clientTime).Set(alice, State{}))))
+	must(server.Leave(alice))
+	clientTime = clientTime.Add(time.Second)
+	if changed := must(server.ApplyFrom(alice, must(store(&clientTime).Set(alice, State{})))); len(changed) != 1 {
+		t.Errorf("still gone: %v", server.Peers())
 	}
 }
 

@@ -110,11 +110,12 @@ func create(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	ttl := min(args[3].Float(), 1e12) // may be Infinity
 	lastID++
 	sessions[lastID] = &session{
 		id:       id,
 		client:   client,
-		presence: presence.NewStore(time.Duration(args[3].Float()) * time.Millisecond),
+		presence: presence.NewStore(time.Duration(ttl) * time.Millisecond),
 	}
 	return lastID, nil
 }
@@ -150,7 +151,7 @@ func (s *session) edit(args []js.Value) (any, error) {
 func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 	name := op.Get("op").String()
 	if name == "setRoot" {
-		id, err := newNode(tx, op.Get("value"))
+		id, err := newNode(tx, op.Get("value"), 0)
 		tx.SetVal(crdt.ZeroID, id)
 		return err
 	}
@@ -170,7 +171,7 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 		values := op.Get("values")
 		ids := make([]crdt.ID, values.Length())
 		for i := range ids {
-			if ids[i], err = newNode(tx, values.Index(i)); err != nil {
+			if ids[i], err = newNode(tx, values.Index(i), 0); err != nil {
 				return err
 			}
 		}
@@ -184,7 +185,7 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 		if node == nil {
 			return crdt.ErrNodeNotFound
 		}
-		value, err := newNode(tx, op.Get("value"))
+		value, err := newNode(tx, op.Get("value"), 0)
 		if err != nil {
 			return err
 		}
@@ -208,9 +209,18 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 	return errors.New("unknown operation " + name)
 }
 
+// errTooDeep prevents that a cyclic value overflows the stack, after which the
+// whole instance is unusable. Servers refuse such documents as well.
+var errTooDeep = errors.New("value is cyclic or nested too deeply")
+
+const maxDepth = 1000
+
 // newNode creates nodes for a JavaScript value: collaborative objects, arrays and
 // Text instances, constants for everything else.
-func newNode(tx *crdt.Tx, v js.Value) (crdt.ID, error) {
+func newNode(tx *crdt.Tx, v js.Value, depth int) (crdt.ID, error) {
+	if depth > maxDepth {
+		return crdt.ZeroID, errTooDeep
+	}
 	switch v.Type() {
 	case js.TypeUndefined:
 		return tx.Con(crdt.Undefined{}), nil
@@ -239,7 +249,7 @@ func newNode(tx *crdt.Tx, v js.Value) (crdt.ID, error) {
 		items := make([]crdt.ID, v.Length())
 		for i := range items {
 			var err error
-			if items[i], err = newNode(tx, v.Index(i)); err != nil {
+			if items[i], err = newNode(tx, v.Index(i), depth+1); err != nil {
 				return id, err
 			}
 		}
@@ -251,7 +261,7 @@ func newNode(tx *crdt.Tx, v js.Value) (crdt.ID, error) {
 	entries := make([]crdt.ObjEntry, keys.Length())
 	for i := range entries {
 		key := keys.Index(i).String()
-		value, err := newNode(tx, v.Get(key))
+		value, err := newNode(tx, v.Get(key), depth+1)
 		if err != nil {
 			return id, err
 		}
@@ -438,7 +448,7 @@ func (s *session) resolveSelection(args []js.Value) (any, error) {
 
 // setPresence({user, path, selection}) returns the update for the others.
 func (s *session) setPresence(args []js.Value) (any, error) {
-	state := presence.State{User: toConstant(args[0].Get("user"))}
+	state := presence.State{User: toConstant(args[0].Get("user"), 0)}
 	if crdt.IsUndefined(state.User) {
 		state.User = nil
 	}
@@ -548,9 +558,15 @@ func toJS(v any) any {
 		}
 		return out
 	case map[string]any:
-		out := make(map[string]any, len(v))
+		out := js.Global().Get("Object").New()
 		for key := range v {
-			out[key] = toJS(v[key])
+			if key == "__proto__" { // assigning it would change the prototype
+				js.Global().Get("Object").Call("defineProperty", out, key, map[string]any{
+					"value": toJS(v[key]), "enumerable": true, "configurable": true, "writable": true,
+				})
+				continue
+			}
+			out.Set(key, toJS(v[key]))
 		}
 		return out
 	}
@@ -558,7 +574,10 @@ func toJS(v any) any {
 }
 
 // toConstant converts a JavaScript value without creating nodes.
-func toConstant(v js.Value) any {
+func toConstant(v js.Value, depth int) any {
+	if depth > maxDepth {
+		panic(errTooDeep) // see function
+	}
 	switch v.Type() {
 	case js.TypeNull:
 		return nil
@@ -575,7 +594,7 @@ func toConstant(v js.Value) any {
 		if js.Global().Get("Array").Call("isArray", v).Bool() {
 			out := make([]any, v.Length())
 			for i := range out {
-				out[i] = toConstant(v.Index(i))
+				out[i] = toConstant(v.Index(i), depth+1)
 			}
 			return out
 		}
@@ -583,7 +602,7 @@ func toConstant(v js.Value) any {
 		keys := js.Global().Get("Object").Call("keys", v)
 		for i := range keys.Length() {
 			key := keys.Index(i).String()
-			out[key] = toConstant(v.Get(key))
+			out[key] = toConstant(v.Get(key), depth+1)
 		}
 		return out
 	}

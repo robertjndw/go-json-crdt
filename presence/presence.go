@@ -9,6 +9,7 @@ package presence
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -75,7 +76,13 @@ func (s *Store) publish(sessionID uint64, state *State) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Based on the time, so that it still increases after the entry was forgotten.
-	version := max(s.peers[sessionID].version+1, uint64(s.now().UnixMilli()))
+	// Not so when leaving: the clock of a server may be ahead of that of the client,
+	// which would be ignored for a while when it comes back.
+	known, ok := s.peers[sessionID]
+	version := known.version + 1
+	if state != nil || !ok {
+		version = max(version, uint64(s.now().UnixMilli()))
+	}
 	update, err := crdt.MarshalCBOR([]any{encodeEntry(sessionID, version, state)})
 	if err != nil {
 		return nil, err
@@ -126,6 +133,9 @@ func (s *Store) apply(update []byte, only *uint64) ([]uint64, error) {
 		}
 		if only != nil && id != *only {
 			return nil, ErrForeignUpdate
+		}
+		if only != nil && e.version == maxInteger {
+			return nil, ErrInvalidUpdate // Leave could not exceed it
 		}
 		received[id] = e
 	}
@@ -216,13 +226,25 @@ func encodeEntry(id, version uint64, state *State) any {
 	return []any{id, version, []any{state.User, path, selection}}
 }
 
+const maxInteger = 1<<53 - 1
+
+// integer accepts only what is still the same after encoding it again. Otherwise a
+// client could make the state of everybody unreadable.
+func integer(v any) (int64, bool) {
+	f, ok := v.(float64)
+	if !ok || f != math.Trunc(f) || math.Abs(f) > maxInteger {
+		return 0, false
+	}
+	return int64(f), true
+}
+
 func decodeEntry(raw any) (id uint64, e entry, ok bool) {
 	tuple, _ := raw.([]any)
 	if len(tuple) != 3 {
 		return 0, e, false
 	}
-	idValue, ok1 := tuple[0].(float64)
-	version, ok2 := tuple[1].(float64)
+	idValue, ok1 := integer(tuple[0])
+	version, ok2 := integer(tuple[1])
 	if !ok1 || !ok2 || idValue < 0 || version < 0 {
 		return 0, e, false
 	}
@@ -244,7 +266,11 @@ func decodeEntry(raw any) (id uint64, e entry, ok bool) {
 			case string:
 				e.state.Path = append(e.state.Path, observe.Key(seg))
 			case float64:
-				e.state.Path = append(e.state.Path, observe.Index(int(seg)))
+				index, ok := integer(seg)
+				if !ok {
+					return 0, e, false
+				}
+				e.state.Path = append(e.state.Path, observe.Index(int(index)))
 			default:
 				return 0, e, false
 			}
