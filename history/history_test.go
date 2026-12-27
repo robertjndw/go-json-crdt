@@ -3,6 +3,7 @@ package history
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"strings"
@@ -319,6 +320,47 @@ func TestRestoreSplitSurrogatePair(t *testing.T) {
 				t.Errorf("%d to %d: still not equal: %v", i, j, p)
 			}
 		}
+	}
+}
+
+// Numbers written by Go code are integers, but stored ones are read as float64.
+func TestRestoreIgnoresNumberTypes(t *testing.T) {
+	root := func(doc *crdt.Document, v any) {
+		must(doc.Transaction(func(tx *crdt.Tx) error { tx.Root(v); return nil }))
+	}
+	doc := crdt.NewDocument(sid)
+	root(doc, map[string]any{"n": 5, "list": []any{uint8(1), int64(1<<53 + 1)}, "nan": math.NaN()})
+	must(doc.ObjSet(doc.Model().Root.Value, "con", map[string]any{"a": []any{1, nil}}))
+	stored := crdt.NewDocument(sid)
+	root(stored, map[string]any{"n": 5.0, "list": []any{1.0, int64(1<<53 + 1)}, "nan": math.NaN()})
+	must(stored.ObjSet(stored.Model().Root.Value, "con", map[string]any{"a": []any{1.0, nil}}))
+	if p := must(doc.BuildPatch(Restore(stored.Model()))); p != nil {
+		t.Errorf("got %v", p)
+	}
+	for _, pair := range [][2]any{{1, 2.0}, {int64(1 << 53), int64(1<<53 + 1)}, {1, true}, {1, "1"}, {0, nil}, {[]any{1}, []any{1, 2}}, {[]any{}, nil}, {map[string]any{"a": 1}, map[string]any{"b": 1}}} {
+		if equalConstants(pair[0], pair[1]) {
+			t.Errorf("%v equals %v", pair[0], pair[1])
+		}
+	}
+}
+
+func TestRestoreVecLength(t *testing.T) {
+	vec := func(values ...any) *crdt.Document {
+		doc := crdt.NewDocument(sid)
+		id, _, _ := doc.SetRootVec()
+		for i, v := range values {
+			must(doc.VecSet(id, i, v))
+		}
+		return doc
+	}
+	doc := vec("a")
+	must(doc.Transaction(Restore(vec("a", nil).Model())))
+	if got := doc.View(); !crdttest.SameJSON(got, []any{"a", nil}) {
+		t.Errorf("got %v", got)
+	}
+	must(doc.Transaction(Restore(vec().Model())))
+	if got := doc.View(); !crdttest.SameJSON(got, []any{crdt.Undefined{}, crdt.Undefined{}}) {
+		t.Errorf("got %v", got)
 	}
 }
 

@@ -59,7 +59,7 @@ func lookup(m *crdt.Model, id crdt.ID, missing any) crdt.Node {
 func (r *restorer) reconcile(nowID, wantID crdt.ID, nowMissing, wantMissing any) (replacement crdt.ID, replace bool) {
 	now, want := lookup(r.now, nowID, nowMissing), lookup(r.want, wantID, wantMissing)
 	if a, ok := now.(*crdt.ConNode); ok {
-		if b, ok := want.(*crdt.ConNode); ok && reflect.DeepEqual(a.Value, b.Value) {
+		if b, ok := want.(*crdt.ConNode); ok && equalConstants(a.Value, b.Value) {
 			return crdt.ZeroID, false
 		}
 		return r.copy(want), true
@@ -100,14 +100,18 @@ func (r *restorer) reconcile(nowID, wantID crdt.ID, nowMissing, wantMissing any)
 		}
 	case *crdt.VecNode:
 		want := want.(*crdt.VecNode)
-		size := vecLen(want)
+		size, nowSize := vecLen(want), vecLen(now)
 		var entries []crdt.VecEntry
-		for i := range max(size, vecLen(now)) {
-			var missing any // a gap reads as null
-			if i >= size {
-				missing = crdt.Undefined{}
+		for i := range max(size, nowSize) {
+			// A gap reads as null, but what is beyond the end does not exist.
+			var nowMissing, wantMissing any
+			if i >= nowSize {
+				nowMissing = crdt.Undefined{}
 			}
-			if id, ok := r.reconcile(now.Map[i], want.Map[i], nil, missing); ok {
+			if i >= size {
+				wantMissing = crdt.Undefined{}
+			}
+			if id, ok := r.reconcile(now.Map[i], want.Map[i], nowMissing, wantMissing); ok {
 				entries = append(entries, crdt.VecEntry{Index: i, Value: id})
 			}
 		}
@@ -272,8 +276,40 @@ func (r *restorer) same(nowID, wantID crdt.ID, missing any) bool {
 	case *crdt.StrNode:
 		return now.View(nil) == want.View(nil)
 	default:
-		return reflect.DeepEqual(now.(*crdt.ConNode).Value, want.(*crdt.ConNode).Value)
+		return equalConstants(now.(*crdt.ConNode).Value, want.(*crdt.ConNode).Value)
 	}
+}
+
+// equalConstants ignores the type of numbers: a value that was written as an int
+// is a float64 after it has been stored.
+func equalConstants(a, b any) bool {
+	switch x := a.(type) {
+	case []any:
+		y, ok := b.([]any)
+		return ok && slices.EqualFunc(x, y, equalConstants)
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		return ok && maps.EqualFunc(x, y, equalConstants)
+	}
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	x, ok1 := number(a)
+	y, ok2 := number(b)
+	bothNaN := x != x && y != y
+	return ok1 && ok2 && (bothNaN || x == y && reflect.TypeOf(a) != reflect.TypeOf(b))
+}
+
+func number(v any) (float64, bool) {
+	switch v := reflect.ValueOf(v); {
+	case v.CanInt():
+		return float64(v.Int()), true
+	case v.CanUint():
+		return float64(v.Uint()), true
+	case v.CanFloat():
+		return v.Float(), true
+	}
+	return 0, false
 }
 
 func vecLen(n *crdt.VecNode) int {
