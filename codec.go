@@ -997,3 +997,39 @@ func asUint64(v any) (uint64, error) {
 		return 0, fmt.Errorf("expected number, got %T", v)
 	}
 }
+
+// MarshalJSON encodes the anchor as [node sid, node seq, elem sid, elem seq, bias].
+func (a Anchor) MarshalJSON() ([]byte, error) {
+	return json.Marshal([5]uint64{a.NodeID.SessionID, a.NodeID.Seq, a.ElemID.SessionID, a.ElemID.Seq, uint64(a.Bias)})
+}
+
+// UnmarshalJSON decodes the format written by MarshalJSON.
+func (a *Anchor) UnmarshalJSON(data []byte) error {
+	var v []uint64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v) != 5 || v[4] > uint64(BiasRight) {
+		return errInvalidAnchor
+	}
+	*a = Anchor{NodeID: NewID(v[0], v[1]), ElemID: NewID(v[2], v[3]), Bias: AnchorBias(v[4])}
+	return nil
+}
+
+// MarshalJSON encodes the selection as [anchor, head].
+func (s Selection) MarshalJSON() ([]byte, error) {
+	return json.Marshal([2]Anchor{s.Anchor, s.Head})
+}
+
+// UnmarshalJSON decodes the format written by MarshalJSON.
+func (s *Selection) UnmarshalJSON(data []byte) error {
+	var v []Anchor
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v) != 2 {
+		return errInvalidAnchor
+	}
+	*s = Selection{Anchor: v[0], Head: v[1]}
+	return nil
+}
