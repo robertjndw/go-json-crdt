@@ -373,6 +373,8 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
 		"huge span":        crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: maxLead + 1}})}),
 		"negative span":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: -1}})}),
+		"deep constant":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: crdt.OpNewCon, ID: crdt.NewID(sid, 100), Value: nested(maxNesting + 1)}}),
+		"deep metadata":    {ID: crdt.NewID(sid, 100), Meta: map[string]any{"a": nested(maxNesting)}, Ops: op()},
 		"inconsistent ID":  badID,
 		"unknown opcode":   crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
 	} {
@@ -386,6 +388,19 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 	if _, err := NewServerSession(crdt.NewModel(sid), 0); err == nil {
 		t.Error("a client's model must be refused")
 	}
+}
+
+func nested(levels int) (v any) {
+	for range levels {
+		v = []any{v}
+	}
+	return v
+}
+
+func TestNestedConstants(t *testing.T) {
+	server, _ := newServer("x")
+	p := crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: crdt.OpNewCon, Value: nested(maxNesting)}})
+	must(server.Submit(sid, p, nil, nil))
 }
 
 // Three clients edit the same text at the same time, over a network that delays,

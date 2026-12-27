@@ -37,6 +37,7 @@ package sync
 import (
 	"errors"
 	"fmt"
+	"slices"
 	gosync "sync"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -64,6 +65,9 @@ const (
 	// numbers: operations, and the spans and entries inside of them.
 	maxOps   = 1 << 16
 	maxItems = 1 << 16
+	// maxNesting is for constants; observe limits how deeply nodes are nested.
+	// Browsers cannot display more than a few thousand levels.
+	maxNesting = 1000
 )
 
 // Commit is a patch that has been accepted by the server.
@@ -222,6 +226,9 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 	if len(p.Ops) > maxOps {
 		return fmt.Errorf("%w: %d operations", ErrInvalidPatch, len(p.Ops))
 	}
+	if tooDeep(p.Meta, 0) {
+		return fmt.Errorf("%w: metadata nested too deeply", ErrInvalidPatch)
+	}
 	next, items := p.ID, 0
 	for i := range p.Ops {
 		op := &p.Ops[i]
@@ -232,6 +239,9 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 			if s.Length < 0 || s.Length > maxLead || s.ID.Seq > maxSeq {
 				return fmt.Errorf("%w: timespan %v of length %d", ErrInvalidPatch, s.ID, s.Length)
 			}
+		}
+		if tooDeep(op.Value, 0) {
+			return fmt.Errorf("%w: constant nested too deeply", ErrInvalidPatch)
 		}
 		if op.ID != next {
 			return fmt.Errorf("%w: operation %d has ID %v instead of %v", ErrInvalidPatch, i, op.ID, next)
@@ -257,4 +267,21 @@ func (s *ServerSession) View() any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.doc.View()
+}
+
+func tooDeep(v any, depth int) bool {
+	switch v := v.(type) {
+	case []any:
+		return depth >= maxNesting || slices.ContainsFunc(v, func(item any) bool { return tooDeep(item, depth+1) })
+	case map[string]any:
+		if depth >= maxNesting {
+			return true
+		}
+		for _, item := range v {
+			if tooDeep(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
