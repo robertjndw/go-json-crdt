@@ -362,14 +362,14 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 	badID.Ops[1].ID.Seq++
 	deepMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
 	deepMeta.Meta = map[string]any{"a": nested(maxNesting)}
-	for name, p := range map[string]*crdt.Patch{
+	cases := map[string]*crdt.Patch{
 		"nil":            nil,
 		"empty":          {ID: crdt.NewID(sid, 100)},
 		"server session": crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
 		"system session": crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
 		"huge session":   crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
 		"exhausts clock": crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
-		"endless nop":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.NopOp(math.MaxInt)}),
+		"endless nop":    crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.NopOp(math.MaxInt)}, 3)), // more than maxLead even on 32-bit platforms
 		"too many ops":   crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
 		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
 			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
@@ -383,7 +383,11 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 		"deep metadata":      deepMeta,
 		"inconsistent ID":    badID,
 		"unknown opcode":     crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
-	} {
+	}
+	if math.MaxInt < maxLead {
+		delete(cases, "huge span") // an int is too small for it
+	}
+	for name, p := range cases {
 		server, _ := newServer("x") // a fresh one: decisions are remembered by patch ID
 		if _, err := submitTo(server, p, nil); !errors.Is(err, ErrRejected) {
 			t.Errorf("%s: got %v", name, err)
