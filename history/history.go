@@ -22,7 +22,8 @@ var (
 	ErrTxNotEmpty = errors.New("history: restore needs a transaction of its own")
 )
 
-// Checkpoint is a stored snapshot. The zero value is the empty document.
+// Checkpoint is a stored snapshot. The zero value is the empty document; at any
+// later revision, there has to be a snapshot.
 type Checkpoint struct {
 	Rev      uint64
 	Snapshot []byte
@@ -38,7 +39,8 @@ type Entry struct {
 
 // Checkout returns the document at a revision. The entries must be in order, and
 // include all from the checkpoint to the revision; others are ignored. decode
-// reads the snapshot, for example crdt.UnmarshalModelVerbose.
+// reads the snapshot, for example crdt.UnmarshalModelVerbose. It may be nil if
+// there is none.
 //
 // The result is for reading only: it uses the session ID of the server.
 func Checkout(from Checkpoint, entries []Entry, rev uint64, decode func(snapshot []byte, sessionID uint64) (*crdt.Model, error)) (*crdt.Model, error) {
@@ -46,7 +48,12 @@ func Checkout(from Checkpoint, entries []Entry, rev uint64, decode func(snapshot
 		return nil, fmt.Errorf("%w: %d is before the checkpoint at %d", ErrMissingRevision, rev, from.Rev)
 	}
 	m := crdt.NewServerModel(1)
-	if from.Snapshot != nil {
+	switch {
+	case from.Snapshot == nil && from.Rev > 0:
+		return nil, fmt.Errorf("history: checkpoint %d has no snapshot", from.Rev)
+	case from.Snapshot != nil && decode == nil:
+		return nil, fmt.Errorf("history: no function to decode checkpoint %d", from.Rev)
+	case from.Snapshot != nil:
 		var err error
 		if m, err = decode(from.Snapshot, crdt.SessionServer); err != nil {
 			return nil, fmt.Errorf("history: checkpoint %d: %w", from.Rev, err)

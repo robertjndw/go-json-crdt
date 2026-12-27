@@ -1,8 +1,9 @@
 package history
 
 import (
+	"bytes"
 	"maps"
-	"reflect"
+	"math"
 	"slices"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -290,26 +291,61 @@ func equalConstants(a, b any) bool {
 	case map[string]any:
 		y, ok := b.(map[string]any)
 		return ok && maps.EqualFunc(x, y, equalConstants)
+	case []byte:
+		y, ok := b.([]byte)
+		return ok && bytes.Equal(x, y)
 	}
-	if reflect.DeepEqual(a, b) {
-		return true
-	}
-	x, ok1 := number(a)
-	y, ok2 := number(b)
-	bothNaN := x != x && y != y
-	return ok1 && ok2 && (bothNaN || x == y && reflect.TypeOf(a) != reflect.TypeOf(b))
+	return identical(canonical(a), canonical(b))
 }
 
-func number(v any) (float64, bool) {
-	switch v := reflect.ValueOf(v); {
-	case v.CanInt():
-		return float64(v.Int()), true
-	case v.CanUint():
-		return float64(v.Uint()), true
-	case v.CanFloat():
-		return v.Float(), true
+// identical is a == b, but false for types that cannot be compared, for example
+// []string. Codecs do not support them, so they are not worth more effort: such a
+// constant counts as changed.
+func identical(a, b any) (equal bool) {
+	defer func() { _ = recover() }()
+	return a == b
+}
+
+type nan struct{}
+
+// canonical returns the same value for all representations of a number, without
+// rounding: an int64 if possible, else a uint64, else a float64.
+func canonical(v any) any {
+	switch v := v.(type) {
+	case int:
+		return int64(v)
+	case int8:
+		return int64(v)
+	case int16:
+		return int64(v)
+	case int32:
+		return int64(v)
+	case uint:
+		return canonical(uint64(v))
+	case uint8:
+		return int64(v)
+	case uint16:
+		return int64(v)
+	case uint32:
+		return int64(v)
+	case uint64:
+		if v <= math.MaxInt64 {
+			return int64(v)
+		}
+	case float32:
+		return canonical(float64(v))
+	case float64:
+		switch {
+		case math.IsNaN(v):
+			return nan{}
+		case v != math.Trunc(v):
+		case v >= -1<<63 && v < 1<<63:
+			return int64(v)
+		case v >= 1<<63 && v < 1<<64:
+			return uint64(v)
+		}
 	}
-	return 0, false
+	return v
 }
 
 func vecLen(n *crdt.VecNode) int {

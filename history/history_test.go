@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -202,8 +203,13 @@ func TestCheckoutErrors(t *testing.T) {
 	if m := must(Checkout(checkpoint, log[2:], 4, crdt.UnmarshalModelVerbose)); fmt.Sprint(m.View()) != "3" {
 		t.Errorf("got %v", m.View())
 	}
-	if _, err := Checkout(Checkpoint{Snapshot: []byte("{")}, nil, 0, crdt.UnmarshalModelVerbose); err == nil {
-		t.Error("broken snapshot accepted")
+	for name, from := range map[string]Checkpoint{"broken": {Snapshot: []byte("{")}, "empty": {Rev: 2, Snapshot: []byte{}}, "missing": {Rev: 2}} {
+		if m, err := Checkout(from, log, from.Rev, crdt.UnmarshalModelVerbose); err == nil {
+			t.Errorf("%s snapshot accepted as %v", name, m.View())
+		}
+	}
+	if _, err := Checkout(checkpoint, log, 3, nil); err == nil {
+		t.Error("no way to decode the snapshot, but no error")
 	}
 }
 
@@ -341,6 +347,48 @@ func TestRestoreIgnoresNumberTypes(t *testing.T) {
 		if equalConstants(pair[0], pair[1]) {
 			t.Errorf("%v equals %v", pair[0], pair[1])
 		}
+	}
+}
+
+func TestEqualConstants(t *testing.T) {
+	type named string
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	const big = 1 << 53
+	classes := [][]any{ // everything in one line is equal, and different from all others
+		{5, int8(5), int16(5), int32(5), int64(5), uint(5), uint8(5), uint16(5), uint32(5), uint64(5), float32(5), 5.0},
+		{int64(big), uint64(big), float64(big)},
+		{int64(big + 1), uint64(big + 1)},
+		{int64(-big), float64(-big)},
+		{int64(-big - 1)},
+		{int64(math.MinInt64), float64(math.MinInt64)},
+		{int64(math.MaxInt64), uint64(math.MaxInt64)},
+		{uint64(1 << 63), float64(1 << 63)},
+		{uint64(math.MaxUint64)},
+		{float64(1 << 64)},
+		{0, 0.0, uint8(0), math.Copysign(0, -1)},
+		{0.5, float32(0.5)},
+		{0.1}, {float32(0.1)},
+		{math.NaN(), float32(math.NaN())}, {math.Inf(1)}, {math.Inf(-1)},
+		{nil}, {true}, {false}, {"5"}, {""}, {crdt.Undefined{}}, {crdt.NewID(sid, 5)},
+		{[]byte{5}, []byte{5}}, {[]byte{}, []byte(nil)},
+		{[]any{5, []any{int64(big)}}, []any{5.0, []any{float64(big)}}}, {[]any{5}}, {[]any{}},
+		{map[string]any{"a": 5}, map[string]any{"a": 5.0}}, {map[string]any{"b": 5}}, {map[string]any{}},
+		{named("5"), named("5")}, {day, day},
+	}
+	for i, class := range classes {
+		for j, other := range classes {
+			for _, a := range class {
+				for _, b := range other {
+					if equalConstants(a, b) != (i == j) {
+						t.Errorf("%T(%v) and %T(%v): got %v", a, a, b, b, i != j)
+					}
+				}
+			}
+		}
+	}
+	// Types that cannot be compared are never equal, but must not panic.
+	if equalConstants([]string{"a"}, []string{"a"}) {
+		t.Error("compared slices")
 	}
 }
 
