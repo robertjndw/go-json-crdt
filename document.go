@@ -18,6 +18,18 @@ func NewDocument(sessionID uint64) *Document {
 	}
 }
 
+// NewServerDocument creates a new document using a centralized server clock
+// (session ID 1), see NewServerModel.
+func NewServerDocument(startTime uint64) *Document {
+	return NewDocumentFromModel(NewServerModel(startTime))
+}
+
+// NewDocumentFromModel wraps an existing model, such as a decoded snapshot.
+// The document takes ownership of the model.
+func NewDocumentFromModel(m *Model) *Document {
+	return &Document{model: m}
+}
+
 // Model returns the underlying Model for advanced operations.
 func (d *Document) Model() *Model {
 	return d.model

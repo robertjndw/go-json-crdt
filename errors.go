@@ -19,5 +19,16 @@ var ErrNodeTooOld = errors.New("crdt: node is too old to be referred to from her
 // ErrEmptyInput is returned when an operation requires non-empty data but receives none.
 var ErrEmptyInput = errors.New("crdt: empty input")
 
+// ErrOffsetOutOfRange is returned when an offset or range exceeds a sequence.
+var ErrOffsetOutOfRange = errors.New("crdt: offset out of range")
+
+// ErrSurrogateBoundary is returned when an offset would cut a UTF-16 surrogate
+// pair (such as an emoji) in half.
+var ErrSurrogateBoundary = errors.New("crdt: offset inside a surrogate pair")
+
+// ErrTxInterference is returned when a transaction function modifies the
+// document directly, or calls Flush, instead of only using its Tx.
+var ErrTxInterference = errors.New("crdt: document modified during transaction")
+
 // ErrIndexOutOfRange is returned when a vector index is outside the valid range [0, 255].
 var ErrIndexOutOfRange = errors.New("crdt: index out of range [0, 255]")

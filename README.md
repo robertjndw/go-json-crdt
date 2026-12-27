@@ -106,11 +106,42 @@ func main() {
 }
 ```
 
+### Transactions and offsets
+
+`Transaction` groups any number of edits into one atomic patch. If the function returns an error, nothing is applied and no logical clock ticks are used. String offsets count UTF-16 code units, like `selectionStart` in a browser, and must not split a surrogate pair.
+
+```go
+patch, err := doc.Transaction(func(tx *crdt.Tx) error {
+    notes := tx.Str()
+    tx.SetObj(objID, []crdt.ObjEntry{{Key: "notes", Value: notes}})
+    if err := tx.StrInsertAt(notes, 0, "Hello wrld"); err != nil {
+        return err
+    }
+    return tx.StrReplaceRange(notes, 6, 4, "world")
+})
+```
+
+`JSONWithOptions` imports plain JSON and lets you pick which strings become collaborative text:
+
+```go
+root := tx.JSONWithOptions(value, crdt.JSONOptions{
+    Kind: func(path []any, _ any) crdt.NodeKind {
+        if len(path) > 0 && path[len(path)-1] == "notes" {
+            return crdt.KindStr
+        }
+        return crdt.KindDefault // strings are constants
+    },
+})
+tx.SetVal(crdt.ZeroID, root)
+```
+
 ### Document API Reference
 
 | Method | Description |
 |---|---|
 | `NewDocument(sessionID)` | Create a new empty document |
+| `NewServerDocument(startTime)` | Create a document that uses the central server clock |
+| `NewDocumentFromModel(model)` | Wrap an existing model, e.g. a decoded snapshot |
 | `SetRoot(value)` | Set a constant JSON value as the root |
 | `SetRootObj()` | Create an object node and set it as root |
 | `SetRootArr()` | Create an array node and set it as root |
@@ -127,6 +158,11 @@ func main() {
 | `ArrInsert(arrID, ref, nodeIDs)` | Insert nodes after `ref` in an array |
 | `ArrUpdate(arrID, ref, valueID)` | Update an existing array element by element ID |
 | `ArrDelete(arrID, spans)` | Delete element spans from an array |
+| `StrInsertAt`, `StrDeleteRange`, `StrReplaceRange` | Edit a string by UTF-16 offset |
+| `BinInsertAt`, `BinDeleteRange` | Edit binary data by byte offset |
+| `ArrInsertAt`, `ArrDeleteRange` | Edit an array by index |
+| `Transaction(fn)` | Apply several edits as one atomic patch |
+| `BuildPatch(fn)` | Like `Transaction`, but return the patch without applying it |
 | `Fork(newSessionID)` | Fork the document into an independent copy |
 | `ApplyPatch(patch)` | Apply a patch received from another peer |
 | `View()` | Return the current JSON-like state |

@@ -1,5 +1,7 @@
 package crdt
 
+import "sort"
+
 // PatchBuilder provides an ergonomic API for constructing JSON CRDT patches.
 // It wraps a Clock and accumulates operations, automatically assigning IDs
 // and advancing the clock as operations are added.
@@ -179,18 +181,77 @@ func (b *PatchBuilder) Nop(length int) {
 
 // --- convenience methods ---
 
+// NodeKind selects how JSONWithOptions represents a value.
+type NodeKind int
+
+const (
+	// KindDefault maps objects to obj, arrays to arr and everything else to con.
+	KindDefault NodeKind = iota
+	// KindCon stores the whole value, even an object or array, as one constant.
+	KindCon
+	// KindStr makes a string collaboratively editable. Other values are treated
+	// as KindDefault.
+	KindStr
+	// KindVal wraps the default representation in a val register.
+	KindVal
+)
+
+// JSONOptions configures JSONWithOptions.
+type JSONOptions struct {
+	// Kind is called for every value, containers included, with its path: string
+	// object keys and int array indices. The path is only valid during the call.
+	Kind func(path []any, value any) NodeKind
+}
+
 // JSON recursively encodes a Go value as CRDT nodes.
 // Supported types: map[string]any -> obj, []any -> arr,
 // all other types -> con.
 // Returns the ID of the top-level node created.
 func (b *PatchBuilder) JSON(value any) ID {
+	return b.JSONWithOptions(value, JSONOptions{})
+}
+
+// JSONWithOptions is like JSON but lets the caller choose the representation of
+// individual values, for example to make free-text fields collaborative while
+// IDs, dates and numbers remain constants.
+func (b *PatchBuilder) JSONWithOptions(value any, opts JSONOptions) ID {
+	return b.json(nil, value, opts)
+}
+
+func (b *PatchBuilder) json(path []any, value any, opts JSONOptions) ID {
+	kind := KindDefault
+	if opts.Kind != nil {
+		kind = opts.Kind(path, value)
+	}
+	switch kind {
+	case KindCon:
+		return b.Con(value)
+	case KindStr:
+		if s, ok := value.(string); ok {
+			strID := b.Str()
+			b.InsStr(strID, strID, s)
+			return strID
+		}
+	case KindVal:
+		valID := b.Val()
+		b.SetVal(valID, b.jsonDefault(path, value, opts))
+		return valID
+	}
+	return b.jsonDefault(path, value, opts)
+}
+
+func (b *PatchBuilder) jsonDefault(path []any, value any, opts JSONOptions) ID {
 	switch v := value.(type) {
 	case map[string]any:
 		objID := b.Obj()
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys) // equal input yields an equal patch
 		entries := make([]ObjEntry, 0, len(v))
-		for key, val := range v {
-			childID := b.JSON(val)
-			entries = append(entries, ObjEntry{Key: key, Value: childID})
+		for _, key := range keys {
+			entries = append(entries, ObjEntry{Key: key, Value: b.json(append(path, key), v[key], opts)})
 		}
 		if len(entries) > 0 {
 			b.SetObj(objID, entries)
@@ -199,13 +260,10 @@ func (b *PatchBuilder) JSON(value any) ID {
 	case []any:
 		arrID := b.Arr()
 		elemIDs := make([]ID, 0, len(v))
-		for _, item := range v {
-			childID := b.JSON(item)
-			elemIDs = append(elemIDs, childID)
+		for i, item := range v {
+			elemIDs = append(elemIDs, b.json(append(path, i), item, opts))
 		}
-		if len(elemIDs) > 0 {
-			b.InsArr(arrID, arrID, elemIDs)
-		}
+		b.InsArr(arrID, arrID, elemIDs)
 		return arrID
 	default:
 		return b.Con(value)
