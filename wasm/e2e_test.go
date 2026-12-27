@@ -379,6 +379,8 @@ func TestArgumentsOfTheWrongType(t *testing.T) {
 		{"anchorAt", []any{str.ID, 0, 1}}, {"resolveAnchor", []any{huge}}, {"resolveSelection", []any{"a"}}, {"receivePresence", []any{huge}},
 		{"setPresence", []any{map[string]any{"path": "str"}}}, {"setPresence", []any{map[string]any{"path": huge}}},
 		{"setPresence", []any{map[string]any{"path": []any{true}}}}, {"setPresence", []any{map[string]any{"selection": huge}}},
+		{"setPresence", []any{map[string]any{"path": ""}}}, {"setPresence", []any{map[string]any{"path": false}}},
+		{"setPresence", []any{map[string]any{"selection": 0}}}, {"setPresence", []any{map[string]any{"selection": ""}}},
 	} {
 		err := d.call(0, nil, tc.method, tc.args...)
 		if err == nil || strings.Contains(err.Error(), "runtime error") {
@@ -501,6 +503,7 @@ func TestJavaScriptAPI(t *testing.T) {
 		t.Errorf("got %v", view)
 	}
 	d.must(2, nil, "create", map[string]any{"presenceTtl": 1e300})
+	d.must(a, &update, "setPresence", map[string]any{"path": nil, "selection": nil})
 	d.must(a, &update, "setPresence", map[string]any{})
 	d.must(2, nil, "receivePresence", update)
 	if d.must(2, &peers, "peers"); len(peers) != 1 {

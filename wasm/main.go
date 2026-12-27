@@ -103,7 +103,7 @@ func create(args []js.Value) (any, error) {
 		return nil, crdt.ErrReservedSession
 	}
 	m := crdt.NewServerModel(1)
-	if v := args[1]; !v.IsNull() && !v.IsUndefined() {
+	if v := args[1]; isSet(v) {
 		if m, err = models.Decode(toBytes(v), crdt.SessionServer); err != nil {
 			return nil, err
 		}
@@ -450,7 +450,7 @@ func (s *session) setPresence(args []js.Value) (any, error) {
 	if crdt.IsUndefined(state.User) {
 		state.User = nil
 	}
-	if path := args[0].Get("path"); path.Truthy() {
+	if path := args[0].Get("path"); isSet(path) {
 		state.Path = observe.Path{}
 		for _, seg := range array(path) {
 			if seg.Type() == js.TypeNumber {
@@ -460,7 +460,7 @@ func (s *session) setPresence(args []js.Value) (any, error) {
 			}
 		}
 	}
-	if sel := args[0].Get("selection"); sel.Truthy() {
+	if sel := args[0].Get("selection"); isSet(sel) {
 		state.Selection = &crdt.Selection{}
 		if err := state.Selection.UnmarshalBinary(toBytes(sel)); err != nil {
 			return nil, err
@@ -606,6 +606,8 @@ func toConstant(v js.Value, depth int) any {
 	}
 	return crdt.Undefined{}
 }
+
+func isSet(v js.Value) bool { return !v.IsNull() && !v.IsUndefined() }
 
 func isBytes(v js.Value) bool { return v.InstanceOf(js.Global().Get("Uint8Array")) }
 

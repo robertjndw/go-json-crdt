@@ -111,7 +111,7 @@ func (s *Store) publish(sessionID uint64, state *State) ([]byte, error) {
 	known, ok := s.peers[sessionID]
 	version := known.version + 1
 	if state != nil || !ok {
-		version = max(version, uint64(s.now().UnixMilli()))
+		version = max(version, uint64(max(s.now().UnixMilli(), 0)))
 	}
 	version = min(version, maxInteger) // others would refuse the update
 	update, err := crdt.MarshalCBOR([]any{encodeEntry(sessionID, version, state)})

@@ -211,6 +211,18 @@ func TestStoreOwnsItsStates(t *testing.T) {
 	}
 }
 
+// A clock that was never set must not use up all versions.
+func TestClockBefore1970(t *testing.T) {
+	var now time.Time
+	s, other := store(&now), store(&now)
+	for _, name := range []any{"A", "B"} {
+		must(other.ApplyFrom(alice, must(s.Set(alice, State{User: name}))))
+		if got := other.Peers()[alice].User; got != name {
+			t.Errorf("got %v, want %v", got, name)
+		}
+	}
+}
+
 // Versions stay readable for others, even after the last possible one.
 func TestLeaveAtTheLastVersion(t *testing.T) {
 	now := time.UnixMilli(1000)
