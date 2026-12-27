@@ -58,6 +58,10 @@ func (d *Document) Transaction(fn func(tx *Tx) error) (*Patch, error) {
 	return patch, nil
 }
 
+// Model returns the document as it was before the transaction. It must not be
+// modified.
+func (tx *Tx) Model() *Model { return tx.model }
+
 // node returns the node as it is after the operations added so far.
 func (tx *Tx) node(id ID) Node {
 	for ; tx.replayed < len(tx.ops); tx.replayed++ {

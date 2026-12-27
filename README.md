@@ -209,6 +209,19 @@ After a restart, load the last snapshot and pass the commits that you have store
 
 Messages may be delayed, reordered and duplicated. Every client session needs a fresh random session ID. The package documentation explains the protocol and why the server keeps the IDs assigned by clients. `CausalBuffer` and `CheckDependencies` handle out-of-order patches without a server.
 
+### Version history
+
+Package `history` works on stored checkpoints and patches, wherever they are kept.
+
+```go
+old, err := history.Checkout(checkpoint, entries, rev, crdt.UnmarshalModelVerbose)
+changes, err := history.Diff(old, current) // events, as in observe
+
+// Bring the old content back as a new edit. Texts are edited in place, so what
+// others are typing at the same time is merged into the restored version.
+commit, err := server.Edit(history.Restore(old), policy, persist)
+```
+
 ### Document API Reference
 
 | Method | Description |
