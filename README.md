@@ -179,17 +179,22 @@ Package `sync` connects clients to a central server that can refuse patches, for
 ```go
 // Server
 server, err := sync.NewServerSession(crdt.NewServerModel(1), 0)
-commit, err := server.Submit(sessionID, patch, func(paths []observe.Path, p *crdt.Patch) error {
+policy := func(paths []observe.Path, p *crdt.Patch) error {
     if slices.ContainsFunc(paths, lock.Overlaps) {
-        return errLocked
+        return fmt.Errorf("%w: field is locked", sync.ErrRejected) // final
     }
-    return nil
-})
-switch {
-case err == nil:                                  // broadcast commit to all clients
-case errors.Is(err, sync.ErrRejected):            // tell the author
-case errors.Is(err, sync.ErrMissingDependency):   // undecided, the author sends it again
+    return nil // any other error means "undecided"
 }
+persist := func(c sync.Commit) error { return store(c.Rev, c.Patch) } // before the commit takes effect
+commit, err := server.Submit(sessionID, patch, policy, persist)
+switch {
+case err == nil:                       // broadcast commit to all clients
+case errors.Is(err, sync.ErrRejected): // tell the author
+default:                               // undecided and unchanged, submit it again
+}
+
+// Changes by the server itself. A nil policy bypasses the checks.
+commit, err = server.Edit(func(tx *crdt.Tx) error { return tx.ObjSet(objID, "title", "New") }, policy, persist)
 
 // Client
 client := sync.NewClientSession(sessionID, snapshot, rev)

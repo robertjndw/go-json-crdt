@@ -1,5 +1,7 @@
 package crdt
 
+import "fmt"
+
 // Patch represents a JSON CRDT Patch document - the smallest atomic unit
 // of change for JSON CRDT documents. A patch is applied as a whole: either
 // all operations are applied, or none of them.
@@ -44,6 +46,20 @@ func NewPatchFromClock(clock *Clock, ops []Operation) *Patch {
 		clock.Advance(uint64(op.Span()))
 	}
 	return p.Clone()
+}
+
+// Validate returns an error if Model.Apply would refuse the patch. Applying a
+// valid patch cannot fail.
+func (p *Patch) Validate() error {
+	if p == nil {
+		return ErrNilPatch
+	}
+	for i := range p.Ops {
+		if op := &p.Ops[i]; opName(op.Op) == "unknown" {
+			return fmt.Errorf("crdt: operation %v has unknown type %d", op.ID, op.Op)
+		}
+	}
+	return nil
 }
 
 // EndID returns the ID after the last operation in the patch.

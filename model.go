@@ -1,7 +1,5 @@
 package crdt
 
-import "fmt"
-
 // Model represents a JSON CRDT document model. It contains the root node,
 // the node index, the logical clock, and provides the apply method for
 // applying patches.
@@ -93,13 +91,8 @@ func (m *Model) View() any {
 // Apply is idempotent - applying the same patch multiple times produces
 // the same result.
 func (m *Model) Apply(patch *Patch) error {
-	if patch == nil {
-		return ErrNilPatch
-	}
-	for _, op := range patch.Ops {
-		if opName(op.Op) == "unknown" {
-			return fmt.Errorf("applying op (ID %s): unknown operation type: %d", op.ID.String(), op.Op)
-		}
+	if err := patch.Validate(); err != nil {
+		return err
 	}
 
 	if m.OnBeforePatch != nil {

@@ -35,7 +35,7 @@ func newServer(fields ...string) (*ServerSession, map[string]crdt.ID) {
 		}
 		tx.SetVal(crdt.ZeroID, root)
 		return nil
-	}))
+	}, nil, nil))
 	return s, ids
 }
 
@@ -59,14 +59,14 @@ func submitTo(s *ServerSession, p *crdt.Patch, policy Policy) (Commit, error) {
 	if p != nil {
 		author = p.ID.SessionID
 	}
-	return s.Submit(author, p, policy)
+	return s.Submit(author, p, policy, nil)
 }
 
 func lock(fields ...string) Policy {
 	return func(paths []observe.Path, _ *crdt.Patch) error {
 		for _, f := range fields {
 			if slices.ContainsFunc(paths, observe.Path{observe.Key(f)}.Overlaps) {
-				return fmt.Errorf("%s is locked", f)
+				return fmt.Errorf("%w: %s is locked", ErrRejected, f)
 			}
 		}
 		return nil
@@ -168,15 +168,157 @@ func TestSubmitIsIdempotent(t *testing.T) {
 	}
 }
 
+// state captures everything that a failed call must not change.
+func state(s *ServerSession) string {
+	m, rev := s.Snapshot()
+	return fmt.Sprintf("%d %d %s", rev, len(s.decided), must(crdt.MarshalModelVerbose(m)))
+}
+
+func TestServerEditPolicy(t *testing.T) {
+	server, id := newServer("x")
+	edit := text(id["x"], 0, 0, "a")
+	before := state(server)
+	for range 2 {
+		if _, err := server.Edit(edit, lock("x"), nil); !errors.Is(err, ErrRejected) {
+			t.Fatalf("locked: got %v", err)
+		}
+	}
+	if state(server) != before {
+		t.Error("a refused edit changed the session")
+	}
+
+	// The lock is released. The refused edit had the same ID; that must not matter.
+	if c := must(server.Edit(edit, lock("other"), nil)); c.Rev != 2 || c.Patch.ID.SessionID != crdt.SessionServer {
+		t.Errorf("got %+v", c)
+	}
+	must(server.Edit(edit, nil, nil)) // bypasses the policy
+	if got := server.View().(map[string]any)["x"]; got != "aa" {
+		t.Errorf("got %v", got)
+	}
+
+	persist := func(Commit) error { t.Error("nothing to persist"); return nil }
+	if c := must(server.Edit(func(*crdt.Tx) error { return nil }, nil, persist)); c.Rev != 3 || c.Patch != nil {
+		t.Errorf("empty edit: got %+v", c)
+	}
+}
+
+func TestTransientErrorsAreRetryable(t *testing.T) {
+	outage := errors.New("database unreachable")
+	var stored []Commit
+	failPolicy := func([]observe.Path, *crdt.Patch) error { return outage }
+	failPersist := func(Commit) error { return outage }
+	store := func(c Commit) error { stored = append(stored, c); return nil }
+
+	server, id := newServer("x")
+	client := connect(server, sid)
+	p := client.mustEdit(text(id["x"], 0, 0, "a"))
+	submit := func(policy Policy, persist Persist) (Commit, error) {
+		return server.Submit(sid, p, policy, persist)
+	}
+	edit := func(policy Policy, persist Persist) (Commit, error) {
+		return server.Edit(text(id["x"], 0, 0, "b"), policy, persist)
+	}
+	for name, call := range map[string]func(Policy, Persist) (Commit, error){"Submit": submit, "Edit": edit} {
+		before := state(server)
+		for reason, args := range map[string]struct {
+			Policy
+			Persist
+		}{"policy": {failPolicy, store}, "persist": {nil, failPersist}} {
+			c, err := call(args.Policy, args.Persist)
+			if !errors.Is(err, outage) || errors.Is(err, ErrRejected) || c != (Commit{}) {
+				t.Errorf("%s, %s fails: got %+v, %v", name, reason, c, err)
+			}
+		}
+		if state(server) != before || len(stored) != 0 {
+			t.Errorf("%s: a failure changed the session", name)
+		}
+
+		_, rev := server.Snapshot()
+		c := must(call(nil, func(c Commit) error {
+			// Not visible yet: the caller can still fail.
+			if server.rev != rev || c.Rev != rev+1 {
+				t.Errorf("%s: revision %d while persisting %d", name, server.rev, c.Rev)
+			}
+			return store(c)
+		}))
+		if len(stored) != 1 || stored[0] != c {
+			t.Errorf("%s: stored %v, committed %v", name, stored, c)
+		}
+		stored = nil
+		must(client.Receive(c))
+	}
+	if !reflect.DeepEqual(client.View(), server.View()) || len(client.Pending()) != 0 {
+		t.Errorf("client %v, server %v", client.View(), server.View())
+	}
+
+	// A resent patch is not stored a second time.
+	must(submit(failPolicy, failPersist))
+}
+
+// Follow-ups to a rejected edit, while others work and the lock is released.
+func TestRejectRace(t *testing.T) {
+	server, id := newServer("x", "y")
+	must(server.Edit(text(id["x"], 0, 0, "base"), nil, nil))
+	a, b := connect(server, sid), connect(server, sid+1)
+
+	x1 := a.mustEdit(text(id["x"], 4, 0, " one"))
+	y1 := a.mustEdit(text(id["y"], 0, 0, "a1 "))
+	x2 := a.mustEdit(text(id["x"], 8, 0, " two")) // continues x1
+	x3 := a.mustEdit(text(id["x"], 0, 0, "> "))   // same field, but independent
+	y2 := a.mustEdit(text(id["y"], 3, 0, "a2 "))
+	other := b.mustEdit(text(id["y"], 0, 0, "b1 "))
+
+	var commits []Commit
+	accept := func(p *crdt.Patch, policy Policy) { commits = append(commits, must(submitTo(server, p, policy))) }
+	if _, err := submitTo(server, x1, lock("x")); !errors.Is(err, ErrRejected) {
+		t.Fatalf("x1: got %v", err)
+	}
+	accept(other, lock("x"))
+	accept(y1, lock("x"))
+	// The lock is gone before the client learns of the rejection.
+	if _, err := submitTo(server, x2, nil); !errors.Is(err, ErrMissingDependency) {
+		t.Fatalf("x2: got %v", err)
+	}
+	accept(x3, nil)
+	must(a.Receive(commits[0]))
+	y3 := a.mustEdit(text(id["y"], 0, 0, "! ")) // typed while the rejection is under way
+
+	if lost := must(a.Reject(x1.ID)); !reflect.DeepEqual(lost, []*crdt.Patch{x1, x2}) {
+		t.Errorf("lost %v", lost)
+	}
+	if got := a.View().(map[string]any)["x"]; got != "> base" {
+		t.Errorf("after the rejection: %q", got)
+	}
+	accept(y2, nil)
+	accept(y3, nil)
+	for _, c := range []*ClientSession{a, b} {
+		for _, commit := range commits {
+			must(c.Receive(commit))
+		}
+		if !reflect.DeepEqual(c.View(), server.View()) || len(c.Pending()) != 0 {
+			t.Errorf("got %v, server %v, pending %d", c.View(), server.View(), len(c.Pending()))
+		}
+	}
+	view := server.View().(map[string]any)
+	if view["x"] != "> base" {
+		t.Errorf("x is %q", view["x"])
+	}
+	for _, want := range []string{"a1 a2 ", "b1 ", "! "} {
+		if !strings.Contains(view["y"].(string), want) {
+			t.Errorf("y is %q, without %q", view["y"], want)
+		}
+	}
+}
+
 // Sequence numbers are easy to predict.
 func TestForgedPatchDoesNotBlockItsVictim(t *testing.T) {
 	server, id := newServer("x")
 	p := connect(server, sid).mustEdit(text(id["x"], 0, 0, "honest"))
 	forged := crdt.NewPatch(p.ID, []crdt.Operation{crdt.NopOp(1)})
-	if _, err := server.Submit(sid+1, forged, nil); !errors.Is(err, ErrRejected) {
+	if _, err := server.Submit(sid+1, forged, nil, nil); !errors.Is(err, ErrRejected) {
 		t.Errorf("forged: got %v", err)
 	}
-	if _, err := server.Submit(sid, p, nil); err != nil {
+	if _, err := server.Submit(sid, p, nil, nil); err != nil {
 		t.Errorf("honest: got %v", err)
 	}
 }
@@ -216,15 +358,19 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 	badID := crdt.NewPatch(crdt.NewID(sid, 100), append(op(), op()...))
 	badID.Ops[1].ID.Seq++
 	for name, p := range map[string]*crdt.Patch{
-		"nil":             nil,
-		"empty":           {ID: crdt.NewID(sid, 100)},
-		"server session":  crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
-		"system session":  crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
-		"huge session":    crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
-		"exhausts clock":  crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
-		"endless nop":     crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.NopOp(1 << 62)}),
-		"inconsistent ID": badID,
-		"unknown opcode":  crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
+		"nil":            nil,
+		"empty":          {ID: crdt.NewID(sid, 100)},
+		"server session": crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
+		"system session": crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
+		"huge session":   crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
+		"exhausts clock": crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
+		"endless nop":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.NopOp(1 << 62)}),
+		"too many ops":   crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
+		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
+			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
+		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
+		"inconsistent ID":  badID,
+		"unknown opcode":   crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
 	} {
 		if _, err := submitTo(server, p, nil); !errors.Is(err, ErrRejected) {
 			t.Errorf("%s: got %v", name, err)
@@ -258,6 +404,18 @@ func TestSimulatedNetwork(t *testing.T) {
 		}
 		locked := false
 		dropped := map[crdt.ID]bool{}
+		stored, storedRev := server.Snapshot() // replica that only sees persisted commits
+		outage := errors.New("outage")
+		persist := func(c Commit) error {
+			if rng.Intn(10) == 0 {
+				return outage
+			}
+			if c.Rev != storedRev+1 {
+				t.Fatalf("seed %d: persisted %d after %d", seed, c.Rev, storedRev)
+			}
+			storedRev = c.Rev
+			return stored.Apply(c.Patch)
+		}
 
 		var submit func(c *ClientSession, p *crdt.Patch)
 		submit = func(c *ClientSession, p *crdt.Patch) {
@@ -269,7 +427,7 @@ func TestSimulatedNetwork(t *testing.T) {
 				if locked {
 					policy = lock("x")
 				}
-				commit, err := submitTo(server, p, policy)
+				commit, err := server.Submit(p.ID.SessionID, p, policy, persist)
 				switch {
 				case err == nil:
 					for _, to := range clients {
@@ -281,7 +439,7 @@ func TestSimulatedNetwork(t *testing.T) {
 							dropped[l.ID] = true
 						}
 					})
-				case !errors.Is(err, ErrMissingDependency):
+				case !errors.Is(err, ErrMissingDependency) && !errors.Is(err, outage):
 					t.Fatalf("seed %d: %v", seed, err)
 				}
 			})
@@ -344,6 +502,9 @@ func TestSimulatedNetwork(t *testing.T) {
 
 		want := server.View()
 		_, rev := server.Snapshot()
+		if !reflect.DeepEqual(stored.View(), want) || storedRev != rev {
+			t.Fatalf("seed %d: the persisted commits do not lead to the server's state", seed)
+		}
 		for i, c := range clients {
 			if got := c.View(); !reflect.DeepEqual(got, want) || c.Rev() != rev {
 				t.Fatalf("seed %d: client %d at %d has\n%v, server at %d has\n%v", seed, i, c.Rev(), got, rev, want)
@@ -524,6 +685,26 @@ func TestCheckDependencies(t *testing.T) {
 		err := CheckDependencies(doc.Model(), crdt.NewPatch(crdt.NewID(sid+1, 100), []crdt.Operation{tc.op}))
 		if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, ErrMissingDependency) {
 			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// Deleting all of a text that was written in many places at once.
+func BenchmarkCheckManySpans(b *testing.B) {
+	doc := crdt.NewDocument(sid)
+	strID, _, _ := doc.SetRootStr()
+	rng := rand.New(rand.NewSource(1))
+	for i := range 30000 {
+		must(doc.StrInsertAt(strID, rng.Intn(i+1), "x"))
+	}
+	p := crdt.NewPatch(crdt.NewID(sid+1, 1<<20), []crdt.Operation{crdt.DelOp(strID, nil)})
+	for _, c := range doc.Model().Index.Get(strID).(*crdt.StrNode).Chunks {
+		p.Ops[0].Spans = append(p.Ops[0].Spans, crdt.IDSpan{ID: c.ID, Length: c.Span})
+	}
+	b.ResetTimer()
+	for range b.N {
+		if err := CheckDependencies(doc.Model(), p); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

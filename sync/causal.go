@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,24 +29,28 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 		}
 		return fmt.Errorf("%w: node %v", ErrMissingDependency, id)
 	}
-	needElements := func(node crdt.ID, want crdt.IDSpan) error {
-		found := 0
+	needElements := func(node crdt.ID, spans ...crdt.IDSpan) error {
+		want := crdt.NormalizeSpans(spans)
+		missing := 0
+		for _, s := range want {
+			missing += s.Length
+		}
 		for _, s := range inserted[node] {
-			found += overlap(s, want)
+			missing -= covered(s, want)
 		}
 		switch n := m.Index.Get(node).(type) {
 		case nil: // created by this patch
 		case *crdt.StrNode:
-			found += chunkOverlap(n.Chunks, want)
+			missing -= chunksCovered(n.Chunks, want)
 		case *crdt.BinNode:
-			found += chunkOverlap(n.Chunks, want)
+			missing -= chunksCovered(n.Chunks, want)
 		case *crdt.ArrNode:
-			found += chunkOverlap(n.Chunks, want)
+			missing -= chunksCovered(n.Chunks, want)
 		default:
 			return nil // not a sequence: the operation has no effect anywhere
 		}
-		if found < want.Length {
-			return fmt.Errorf("%w: elements %v+%d of %v", ErrMissingDependency, want.ID, want.Length, node)
+		if missing > 0 {
+			return fmt.Errorf("%w: %d elements of %v", ErrMissingDependency, missing, node)
 		}
 		return nil
 	}
@@ -87,9 +92,7 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 		case crdt.OpUpdArr:
 			err = errors.Join(needNode(op.UpdArrID), needElements(op.Node, crdt.IDSpan{ID: op.Ref, Length: 1}))
 		case crdt.OpDel:
-			for _, s := range op.Spans {
-				err = errors.Join(err, needElements(op.Node, s))
-			}
+			err = needElements(op.Node, op.Spans...)
 		}
 		if err != nil {
 			return err
@@ -111,10 +114,33 @@ func overlap(a, b crdt.IDSpan) int {
 	return int(end - start)
 }
 
-func chunkOverlap[T any](chunks []*crdt.RGAChunk[T], want crdt.IDSpan) int {
+// covered returns how many IDs of s are in spans, which must be normalized.
+func covered(s crdt.IDSpan, spans []crdt.IDSpan) int {
+	// First span that ends after s starts.
+	i, _ := slices.BinarySearchFunc(spans, s, func(a, s crdt.IDSpan) int {
+		if a.ID.SessionID != s.ID.SessionID {
+			return cmp.Compare(a.ID.SessionID, s.ID.SessionID)
+		}
+		if a.ID.Seq+uint64(a.Length) <= s.ID.Seq {
+			return -1
+		}
+		return 1
+	})
+	n := 0
+	for ; i < len(spans); i++ {
+		both := overlap(s, spans[i])
+		if both == 0 {
+			break
+		}
+		n += both
+	}
+	return n
+}
+
+func chunksCovered[T any](chunks []*crdt.RGAChunk[T], spans []crdt.IDSpan) int {
 	n := 0
 	for _, c := range chunks {
-		n += overlap(crdt.IDSpan{ID: c.ID, Length: c.Span}, want)
+		n += covered(crdt.IDSpan{ID: c.ID, Length: c.Span}, spans)
 	}
 	return n
 }

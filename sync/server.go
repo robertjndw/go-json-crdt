@@ -10,8 +10,9 @@
 //
 //   - ServerSession.Submit returned a Commit: broadcast it, clients call Receive.
 //   - The error is ErrRejected: tell the author, who calls Reject.
-//   - The error is ErrMissingDependency: nothing was decided. The author sends the
-//     patch again, at the latest when it reconnects, see ClientSession.Pending.
+//   - Any other error, such as ErrMissingDependency or a failure to reach the
+//     database: nothing was decided and nothing has changed. The patch has to be
+//     submitted again, by the server or by the author, see ClientSession.Pending.
 //
 // Messages may be delayed, reordered and duplicated.
 //
@@ -43,8 +44,10 @@ import (
 )
 
 var (
-	// ErrRejected is returned when a patch is refused for good. It wraps the
-	// error of the policy, if that was the reason.
+	// ErrRejected means that a patch is refused for good. Policies wrap it to
+	// reject a patch:
+	//
+	//	return fmt.Errorf("%w: title is locked", sync.ErrRejected)
 	ErrRejected = errors.New("sync: patch rejected")
 	// ErrInvalidPatch is the reason for refusing a malformed patch.
 	ErrInvalidPatch = errors.New("sync: invalid patch")
@@ -57,6 +60,10 @@ const (
 	// All clocks follow the highest sequence number seen, so without a limit a
 	// single patch could use up the numbers of the whole document.
 	maxLead = 1 << 32
+	// maxOps and maxItems limit what takes work without using up sequence
+	// numbers: operations, and the spans and entries inside of them.
+	maxOps   = 1 << 16
+	maxItems = 1 << 16
 )
 
 // Commit is a patch that has been accepted by the server.
@@ -67,9 +74,23 @@ type Commit struct {
 
 // Policy decides whether a patch may be committed. paths are the locations that
 // it would change, see observe.PathIndex.InspectPatch; compare them to a lock
-// with observe.Path.Overlaps. It runs while the session is locked, so it must not
-// call methods of the ServerSession.
+// with observe.Path.Overlaps.
+//
+// Returning an error that wraps ErrRejected refuses the patch for good. Any other
+// error only means that no decision could be made, for example because the locks
+// could not be read, and the patch may be submitted again.
+//
+// It runs while the session is locked, so it must not call its methods.
 type Policy func(paths []observe.Path, p *crdt.Patch) error
+
+// Persist stores a commit before it takes effect. If it returns an error, the
+// session remains as it was, and the revision number will be used again. When it
+// returns nil, the commit must be durable, along with anything that has to change
+// together with it. If the outcome is unknown, say after a timeout while
+// committing a database transaction, load the session again from storage.
+//
+// It runs while the session is locked, so it must not call its methods.
+type Persist func(Commit) error
 
 // ServerSession owns the authoritative copy of a document. It is safe for
 // concurrent use.
@@ -107,14 +128,15 @@ func NewServerSession(m *crdt.Model, rev uint64) (*ServerSession, error) {
 	}, nil
 }
 
-// Submit commits a client's patch unless policy, which may be nil, refuses it.
-// See the package documentation for how to handle the result. Submitting a patch
-// again returns the original outcome.
+// Submit commits a client's patch, unless policy refuses it or persist fails. Both
+// may be nil. See the package documentation for how to handle the result.
+// Submitting a patch again after a decision returns the original outcome, without
+// calling policy or persist.
 //
 // sessionID is the session of the client the patch came from, as established when
 // it connected. Never take it from the patch: clients could then speak for each
 // other.
-func (s *ServerSession) Submit(sessionID uint64, p *crdt.Patch, policy Policy) (Commit, error) {
+func (s *ServerSession) Submit(sessionID uint64, p *crdt.Patch, policy Policy, persist Persist) (Commit, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -128,38 +150,55 @@ func (s *ServerSession) Submit(sessionID uint64, p *crdt.Patch, policy Policy) (
 	if err := CheckDependencies(s.doc.Model(), p); err != nil {
 		return Commit{}, err
 	}
-	paths, err := s.index.InspectPatch(p)
-	if err == nil && policy != nil {
-		err = policy(paths, p)
+	c, err := s.commit(p, policy, persist)
+	if err == nil || errors.Is(err, ErrRejected) {
+		s.decided[p.ID] = decision{commit: c, err: err}
 	}
-	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrRejected, err)
-		s.decided[p.ID] = decision{err: err}
-		return Commit{}, err
-	}
-	return s.commit(p)
+	return c, err
 }
 
-// Edit commits a change made by the server itself, for example generated text.
-// It bypasses the policy. The Commit has a nil Patch if fn did nothing.
-func (s *ServerSession) Edit(fn func(tx *crdt.Tx) error) (Commit, error) {
+// Edit commits a change made by the server itself, on top of the current state.
+// With a policy, it is subject to the same rules as the patches of clients; a nil
+// policy bypasses them. persist may be nil, too. Nothing is remembered about a
+// failed edit. If fn did nothing, the Commit has a nil Patch and is not persisted.
+func (s *ServerSession) Edit(fn func(tx *crdt.Tx) error, policy Policy, persist Persist) (Commit, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.doc.BuildPatch(fn)
-	if err != nil || p == nil {
-		return Commit{Rev: s.rev}, err
+	if err != nil {
+		return Commit{}, err
 	}
-	return s.commit(p)
+	if p == nil {
+		return Commit{Rev: s.rev}, nil
+	}
+	return s.commit(p, policy, persist)
 }
 
-func (s *ServerSession) commit(p *crdt.Patch) (Commit, error) {
-	if err := s.doc.ApplyPatch(p); err != nil {
+// commit changes the session only after nothing can fail anymore.
+func (s *ServerSession) commit(p *crdt.Patch, policy Policy, persist Persist) (Commit, error) {
+	if err := p.Validate(); err != nil {
+		return Commit{}, fmt.Errorf("%w: %w: %w", ErrRejected, ErrInvalidPatch, err)
+	}
+	paths, err := s.index.InspectPatch(p)
+	if err != nil {
 		return Commit{}, fmt.Errorf("%w: %w", ErrRejected, err)
 	}
+	if policy != nil {
+		if err := policy(paths, p); err != nil {
+			return Commit{}, err
+		}
+	}
+	c := Commit{Rev: s.rev + 1, Patch: p}
+	if persist != nil {
+		if err := persist(c); err != nil {
+			return Commit{}, fmt.Errorf("sync: persisting revision %d: %w", c.Rev, err)
+		}
+	}
+	if err := s.doc.ApplyPatch(p); err != nil {
+		return Commit{}, err // impossible, the patch is valid
+	}
 	s.index.Update(p)
-	s.rev++
-	c := Commit{Rev: s.rev, Patch: p}
-	s.decided[p.ID] = decision{commit: c}
+	s.rev = c.Rev
 	return c, nil
 }
 
@@ -177,12 +216,19 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 	if p.ID.Seq == 0 || p.ID.Seq > s.doc.Model().Clock.Seq+maxLead {
 		return fmt.Errorf("%w: sequence number %d", ErrInvalidPatch, p.ID.Seq)
 	}
-	next := p.ID
+	if len(p.Ops) > maxOps {
+		return fmt.Errorf("%w: %d operations", ErrInvalidPatch, len(p.Ops))
+	}
+	next, items := p.ID, 0
 	for i := range p.Ops {
-		if p.Ops[i].ID != next {
-			return fmt.Errorf("%w: operation %d has ID %v instead of %v", ErrInvalidPatch, i, p.Ops[i].ID, next)
+		op := &p.Ops[i]
+		if items += len(op.Spans) + len(op.ObjEntries) + len(op.VecEntries); items > maxItems {
+			return fmt.Errorf("%w: too many spans or entries", ErrInvalidPatch)
 		}
-		next = next.Tick(uint64(p.Ops[i].Span()))
+		if op.ID != next {
+			return fmt.Errorf("%w: operation %d has ID %v instead of %v", ErrInvalidPatch, i, op.ID, next)
+		}
+		next = next.Tick(uint64(op.Span()))
 		if next.Seq > min(p.ID.Seq+maxLead, maxSeq) {
 			return fmt.Errorf("%w: too long", ErrInvalidPatch)
 		}
