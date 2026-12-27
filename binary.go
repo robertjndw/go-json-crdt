@@ -23,6 +23,8 @@ const (
 	maxSafeInteger = 1<<53 - 1 // in JavaScript
 	// maxNesting is the same limit as in encoding/json.
 	maxNesting = 10000
+	// maxPrealloc is how many items a decoder allocates before it has seen them.
+	maxPrealloc = 64
 )
 
 // binWriter and binReader remember the first error, after which they do nothing.
@@ -134,7 +136,9 @@ func (r *binReader) span(v uint64) int {
 }
 
 // count checks the number of items that follow, each of which takes at least size
-// bytes, so that a short input cannot cause a large allocation.
+// bytes. That alone does not make it safe to allocate memory for all of them:
+// nested lists can each claim the same bytes. Loops must stop after an error for
+// the same reason.
 func (r *binReader) count(v uint64, size int) int {
 	if v > uint64(len(r.b)/size) {
 		r.fail()
@@ -339,8 +343,9 @@ func (r *binReader) cbor(depth int) any {
 	case cborBytes:
 		return append([]byte{}, r.bytes(r.count(n, 1))...)
 	case cborArray:
-		out := make([]any, 0, r.count(n, 1))
-		for range cap(out) {
+		size := r.count(n, 1)
+		out := make([]any, 0, min(size, maxPrealloc))
+		for range size {
 			out = append(out, r.cbor(depth+1))
 			if r.err != nil {
 				return nil
@@ -349,7 +354,7 @@ func (r *binReader) cbor(depth int) any {
 		return out
 	case cborMap:
 		size := r.count(n, 2)
-		out := make(map[string]any, size)
+		out := make(map[string]any, min(size, maxPrealloc))
 		for range size {
 			key := r.cborText()
 			out[key] = r.cbor(depth + 1)

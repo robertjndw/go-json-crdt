@@ -1034,8 +1034,8 @@ func asUint64(v any) (uint64, error) {
 		}
 		return uint64(x), nil
 	case float64:
-		if x < 0 {
-			return 0, fmt.Errorf("negative number")
+		if x < 0 || x >= 1<<64 {
+			return 0, fmt.Errorf("number out of range")
 		}
 		return uint64(x), nil
 	default:

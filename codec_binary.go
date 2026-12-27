@@ -132,8 +132,9 @@ func (SpecBinaryPatchCodec) Decode(data []byte) (*Patch, error) {
 	r.sid = r.vu57()
 	id := NewID(r.sid, r.vu57())
 	meta := r.cbor(0)
-	ops := make([]Operation, 0, r.count(r.vu57(), 1))
-	for range cap(ops) {
+	n := r.count(r.vu57(), 1)
+	ops := make([]Operation, 0, min(n, maxPrealloc))
+	for i := 0; i < n && r.err == nil; i++ {
 		ops = append(ops, r.op())
 	}
 	if len(r.b) > 0 {

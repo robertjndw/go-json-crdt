@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 var patchCodecs = []PatchCodec{SpecBinaryPatchCodec{}, CompactJSONPatchCodec{}, VerboseJSONPatchCodec{}, ZlibCompactPatchCodec{}}
@@ -159,6 +161,109 @@ func TestBinaryModelLimits(t *testing.T) {
 	}
 }
 
+// Every level of nesting claims that the rest of the data belongs to it.
+func TestDecodersBoundNestedClaims(t *testing.T) {
+	const size = 1 << 16
+	claims := func(prefix ...byte) []byte {
+		var out []byte
+		for len(out) < size {
+			out = append(out, prefix...)
+			left := uint64(max(size-len(out)-9, 0)) / 4
+			out = append(out, byte(left>>24), byte(left>>16), byte(left>>8), byte(left))
+		}
+		return out
+	}
+	// Nested nodes in the first half; the second half is what they lay claim to.
+	model := func(size int, header func(w *binWriter)) []byte {
+		w := &binWriter{b: make([]byte, 4)}
+		id := func(distance int) { w.b1vu56(true, 1); w.vu57(uint64(distance)) }
+		const clock = 100_000
+		for i := 1; i < maxNesting-10 && len(w.b) < size/2; i++ {
+			id(clock - i)
+			header(w)
+		}
+		for len(w.b) < size {
+			w.u8(0x8f)
+		}
+		offset := len(w.b) - 4
+		w.b[0], w.b[1], w.b[2], w.b[3] = byte(offset>>24), byte(offset>>16), byte(offset>>8), byte(offset)
+		w.vu57(1)
+		w.vu57(MinSessionID)
+		w.vu57(clock)
+		return w.b
+	}
+	inputs := map[string][]byte{
+		"CBOR arrays": claims(cborArray | 26),
+		"CBOR maps":   claims(0x61, 'a', cborMap|26)[2:],
+		"objects": model(4*size, func(w *binWriter) {
+			w.u8(nodeObj<<5 | 31)
+			w.vu57(uint64(4*size-len(w.b)-8) / 3)
+			w.cborText("")
+		}),
+		"lists": model(size, func(w *binWriter) {
+			w.u8(nodeArr<<5 | 1)
+			w.b1vu56(true, 1)
+			w.vu57(1)
+			w.b1vu56(false, uint64(size-len(w.b)-8)/2)
+		}),
+	}
+	for name, data := range inputs {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		_, err1 := UnmarshalCBOR(data)
+		_, err2 := SpecBinaryModelCodec{}.Decode(data, MinSessionID)
+		_, err3 := SpecBinaryPatchCodec{}.Decode(append([]byte{5, 1}, data...)) // as metadata
+		runtime.ReadMemStats(&after)
+		if err1 == nil || err2 == nil || err3 == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 100 {
+			t.Errorf("%s: allocated %d MB for %d KB", name, mb, len(data)>>10)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+	}
+}
+
+// Otherwise the next edits would get IDs that exist already, and be ignored.
+func TestDecodersRejectChunksAheadOfTheClock(t *testing.T) {
+	for doc, valid := range map[string]bool{
+		`[[65536,10],[4,[-1,5],[[[-1,1],"a"]]]]`:                              true,
+		`[[65536,10],[4,[-1,5],[[[-1,1],"ab"]]]]`:                             false,
+		`[[65536,10],[4,[-1,5],[[[-1,1],2]]]]`:                                false,
+		`[[65536,10],[5,[-1,5],[[[-1,1],"AAA="]]]]`:                           false,
+		`[[65536,10,65537,10],[5,[-1,5],[[[-2,0],"AA=="]]]]`:                  true,
+		`[[65536,10,65537,10],[6,[-1,5],[[[-2,0],[[7,[-1,1]],[7,[-1,1]]]]]]]`: false,
+		`[[65536,10,65537,10],[6,[-1,5],[[[-2,1],[[7,[-1,1]],[7,[-1,1]]]]]]]`: true,
+		`[[0,48],[0,[0,0],0,0]]`:                                              false, // the system session does not write
+		`[[65536,1e300],[0,[0,0],0,0]]`:                                       false,
+		`[[65536,1e17],[0,[0,0],0,0]]`:                                        false,
+	} {
+		m, err := UnmarshalModelCompact([]byte(doc), MinSessionID+5)
+		if (err == nil) != valid {
+			t.Errorf("%s: got %v", doc, err)
+		}
+		if err == nil {
+			must(SpecBinaryModelCodec{}.Decode(must(SpecBinaryModelCodec{}.Encode(m)), MinSessionID))
+		}
+	}
+	for data, valid := range map[string]bool{
+		"00000005 15 81 11 61 61 01 808004 0a":          true,
+		"00000006 15 81 11 62 6161 01 808004 0a":        false,
+		"00000005 15 81 11 00 02 01 808004 0a":          false,
+		"00000006 15 a1 11 02 0000 01 808004 0a":        false,
+		"00000004 15 a1 11 82 01 808004 0a":             false,
+		"00000008 15 c1 11 02 12 e0 12 e0 01 808004 0a": false,
+		"00000003 00 00 f7 01 808004 ffffffffffffffff":  false,
+	} {
+		if _, err := (SpecBinaryModelCodec{}).Decode(unhex(data), MinSessionID); (err == nil) != valid {
+			t.Errorf("%s: got %v", data, err)
+		}
+	}
+}
+
 // Arbitrary input must neither crash nor allocate without bounds, and whatever is
 // accepted must survive another round trip.
 func FuzzDecodeBinary(f *testing.F) {
@@ -180,10 +285,7 @@ func FuzzDecodeBinary(f *testing.F) {
 			}
 		}
 		if m, err := (SpecBinaryModelCodec{}).Decode(data, MinSessionID); err == nil {
-			raw, err := SpecBinaryModelCodec{}.Encode(m)
-			if errors.Is(err, ErrNotEncodable) {
-				return // clock at the very limit
-			}
+			raw := must(SpecBinaryModelCodec{}.Encode(m))
 			restored := must(SpecBinaryModelCodec{}.Decode(raw, MinSessionID))
 			if got, want := dumpModel(restored), dumpModel(m); got != want {
 				t.Fatalf("model: got\n%s, want\n%s", got, want)

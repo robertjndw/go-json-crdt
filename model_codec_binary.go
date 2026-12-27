@@ -40,7 +40,8 @@ const (
 // the clock of that session.
 type clockTable struct {
 	clocks []ID
-	index  map[uint64]int
+	index  map[uint64]int    // only for encoding
+	latest map[uint64]uint64 // only for decoding
 }
 
 // newClockTable makes sure that no ID in the model is ahead of its clock.
@@ -126,6 +127,29 @@ func (t *clockTable) absolute(index, distance uint64) (ID, bool) {
 	}
 	clock := t.clocks[index-1]
 	return NewID(clock.SessionID, clock.Seq-distance), true
+}
+
+// decoded adds a clock that was read from a document.
+func (t *clockTable) decoded(clock ID) bool {
+	if clock.SessionID == SessionSystem || clock.SessionID > maxSafeInteger || clock.Seq > maxSafeInteger {
+		return false
+	}
+	if t.latest == nil {
+		t.latest = make(map[uint64]uint64)
+	}
+	latest := clock.Seq
+	if len(t.clocks) == 0 && latest > 0 {
+		latest-- // the first one is the next unused ID
+	}
+	t.clocks = append(t.clocks, clock)
+	t.latest[clock.SessionID] = max(t.latest[clock.SessionID], latest)
+	return true
+}
+
+// covers reports whether a decoded chunk is within the clock of its session. If
+// not, IDs in it would be assigned again.
+func (t *clockTable) covers(id ID, span int) bool {
+	return span <= maxSafeInteger && id.Seq+uint64(max(span, 1)-1) <= t.latest[id.SessionID]
 }
 
 // detachedNodes returns the nodes that have not been visited, parents first.
@@ -338,10 +362,11 @@ func (SpecBinaryModelCodec) Decode(data []byte, sessionID uint64) (*Model, error
 	}
 	root := r.bytes(offset)
 
-	r.clocks.clocks = make([]ID, r.count(r.vu57(), 2))
-	for i := range r.clocks.clocks {
+	for range r.count(r.vu57(), 2) {
 		sid := r.vu57()
-		r.clocks.clocks[i] = NewID(sid, r.vu57())
+		if !r.clocks.decoded(NewID(sid, r.vu57())) {
+			r.fail()
+		}
 	}
 	rest := r.b
 	r.m = newDecodedModel(sessionID, r.clocks.clocks)
@@ -380,6 +405,12 @@ func (r *modelReader) id() ID {
 		r.fail()
 	}
 	return id
+}
+
+func (r *modelReader) checkChunk(id ID, span int) {
+	if !r.clocks.covers(id, span) {
+		r.fail()
+	}
 }
 
 // node decodes a node and everything below it, and returns its ID.
@@ -425,6 +456,9 @@ func (r *modelReader) node(parent ID, depth int) ID {
 		for range r.count(length, 3) {
 			key := r.cborText()
 			n.Map[key] = r.node(id, depth+1)
+			if r.err != nil {
+				break
+			}
 		}
 	case nodeVec:
 		n := NewVecNode(id)
@@ -438,6 +472,9 @@ func (r *modelReader) node(parent ID, depth int) ID {
 				continue
 			}
 			n.Map[i] = r.node(id, depth+1)
+			if r.err != nil {
+				break
+			}
 		}
 	case nodeStr:
 		n := NewStrNode(id)
@@ -459,6 +496,7 @@ func (r *modelReader) node(parent ID, depth int) ID {
 				c.Data = r.cborText()
 				c.Span = utf16Len(c.Data)
 			}
+			r.checkChunk(c.ID, c.Span)
 			n.Chunks = append(n.Chunks, c)
 		}
 	case nodeBin:
@@ -471,6 +509,7 @@ func (r *modelReader) node(parent ID, depth int) ID {
 			if !deleted {
 				c.Data = append([]byte{}, r.bytes(c.Span)...)
 			}
+			r.checkChunk(c.ID, c.Span)
 			n.Chunks = append(n.Chunks, c)
 		}
 	case nodeArr:
@@ -481,12 +520,17 @@ func (r *modelReader) node(parent ID, depth int) ID {
 			deleted, span := r.b1vu56()
 			c.IsDeleted, c.Span = deleted, r.span(span)
 			if !deleted {
-				c.Data = make([]ID, 0, r.count(span, 2))
-				for range cap(c.Data) {
+				size := r.count(span, 2)
+				c.Data = make([]ID, 0, min(size, maxPrealloc))
+				for i := 0; i < size && r.err == nil; i++ {
 					c.Data = append(c.Data, r.node(id, depth+1))
 				}
 			}
 			n.Chunks = append(n.Chunks, c)
+			r.checkChunk(c.ID, c.Span)
+			if r.err != nil {
+				break
+			}
 		}
 	}
 	return id

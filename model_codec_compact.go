@@ -163,7 +163,9 @@ func DecodeModelCompact(doc []any, sessionID uint64) (*Model, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid clock table: %w", err)
 		}
-		d.clocks.clocks = append(d.clocks.clocks, id)
+		if !d.clocks.decoded(id) {
+			return nil, fmt.Errorf("invalid clock table: %v is out of range", id)
+		}
 	}
 	d.m = newDecodedModel(sessionID, d.clocks.clocks)
 	var err error
@@ -351,6 +353,9 @@ func decodeCompactChunks[T any](d *compactModelDecoder, items []any, data func(c
 			}
 		} else {
 			c.Data, c.Span, err = data(chunk)
+		}
+		if err == nil && !d.clocks.covers(id, c.Span) {
+			err = fmt.Errorf("chunk %v is ahead of its clock", id)
 		}
 		if err != nil {
 			return nil, err
