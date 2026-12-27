@@ -235,7 +235,7 @@ func TestRestoreWhileOthersType(t *testing.T) {
 	newer, _ := server.Snapshot()
 
 	m, now := server.Snapshot()
-	client := sync.NewClientSession(sid, m, now)
+	client := must(sync.NewClientSession(sid, m, now))
 	typed, _, err := client.Edit(func(tx *crdt.Tx) error {
 		return errors.Join(tx.StrInsertAt(text, 0, "> "), tx.StrInsertAt(text, len("> The slow fox jumps"), " high"), tx.ObjSet(root, "note", "hi"))
 	})

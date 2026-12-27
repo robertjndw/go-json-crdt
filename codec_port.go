@@ -11,8 +11,8 @@ type PatchCodec interface {
 // decoded model belongs to the given session, see DecodeModelVerbose.
 //
 // Decoding untrusted data is safe, but viewing the result may not be: nodes can be
-// shared, so the view of a small model can be exponentially large. For patches,
-// observe.PathIndex.InspectPatch detects that.
+// shared, so the view of a small model can be exponentially large. Package sync
+// refuses such models; otherwise, call observe.PathIndex.Check first.
 type ModelCodec interface {
 	Encode(m *Model) ([]byte, error)
 	Decode(data []byte, sessionID uint64) (*Model, error)

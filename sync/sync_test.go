@@ -43,7 +43,7 @@ func newServer(fields ...string) (*ServerSession, map[string]crdt.ID) {
 
 func connect(s *ServerSession, session uint64) *ClientSession {
 	m, rev := s.Snapshot()
-	return NewClientSession(session, m, rev)
+	return must(NewClientSession(session, m, rev))
 }
 
 func text(id crdt.ID, offset, del int, insert string) func(tx *crdt.Tx) error {
@@ -341,7 +341,7 @@ func TestSnapshotKeepsNodesInUse(t *testing.T) {
 	raw := must(crdt.MarshalModelVerbose(m))
 	decode := func() *crdt.Model { return must(crdt.UnmarshalModelVerbose(raw, crdt.SessionServer)) }
 	restarted := must(NewServerSession(decode(), rev))
-	b := NewClientSession(sid+1, decode(), rev)
+	b := must(NewClientSession(sid+1, decode(), rev))
 
 	root := m.Root.Value
 	link := a.mustEdit(func(tx *crdt.Tx) error {
@@ -581,6 +581,43 @@ func TestResync(t *testing.T) {
 }
 
 // The snapshot was requested because of a gap that has closed by itself.
+// A few hundred bytes whose view would have 2^40 entries.
+func TestViewBombsAreRefused(t *testing.T) {
+	doc := crdt.NewDocument(sid)
+	must(doc.Transaction(func(tx *crdt.Tx) error {
+		node := tx.Obj()
+		tx.SetVal(crdt.ZeroID, node)
+		for range 40 {
+			next := tx.Obj()
+			tx.SetObj(node, []crdt.ObjEntry{{Key: "a", Value: next}, {Key: "b", Value: next}})
+			node = next
+		}
+		return nil
+	}))
+	for _, codec := range []crdt.ModelCodec{crdt.SpecBinaryModelCodec{}, crdt.SpecCompactModelCodec{}, crdt.VerboseJSONModelCodec{}} {
+		bomb := func() *crdt.Model {
+			return must(codec.Decode(must(codec.Encode(doc.Model())), crdt.SessionServer))
+		}
+		if _, err := NewServerSession(bomb(), 1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: server: got %v", codec, err)
+		}
+		if _, err := NewClientSession(sid+1, bomb(), 1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: client: got %v", codec, err)
+		}
+		server, id := newServer("x")
+		c := connect(server, sid+1)
+		p := c.mustEdit(text(id["x"], 0, 0, "unsent"))
+		before, rev := c.View(), c.Rev()
+		if err := c.Resync(bomb(), rev+1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: resync: got %v", codec, err)
+		}
+		if !reflect.DeepEqual(c.View(), before) || c.Rev() != rev || len(c.Pending()) != 1 {
+			t.Errorf("%T: failed resync changed the client: %v at %d", codec, c.View(), c.Rev())
+		}
+		must(c.Receive(must(submitTo(server, p, nil))))
+	}
+}
+
 func TestResyncIgnoresOldSnapshot(t *testing.T) {
 	server, id := newServer("x")
 	a, b := connect(server, sid), connect(server, sid+1)

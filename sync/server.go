@@ -133,6 +133,10 @@ func NewServerSession(m *crdt.Model, rev uint64, persisted ...Commit) (*ServerSe
 	if m.Clock.SessionID != crdt.SessionServer {
 		return nil, fmt.Errorf("sync: model belongs to session %d instead of the server", m.Clock.SessionID)
 	}
+	index := observe.NewPathIndex(m)
+	if err := index.Check(); err != nil {
+		return nil, fmt.Errorf("sync: document: %w", err)
+	}
 	decided := make(map[crdt.ID]decision, len(persisted))
 	for _, c := range persisted {
 		if c.Patch == nil || c.Rev > rev {
@@ -142,7 +146,7 @@ func NewServerSession(m *crdt.Model, rev uint64, persisted ...Commit) (*ServerSe
 	}
 	return &ServerSession{
 		doc:      crdt.NewDocumentFromModel(m),
-		index:    observe.NewPathIndex(m),
+		index:    index,
 		rev:      rev,
 		decided:  decided,
 		rejected: make(map[uint64][]crdt.IDSpan),

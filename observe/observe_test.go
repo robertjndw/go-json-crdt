@@ -382,6 +382,88 @@ func TestTooComplex(t *testing.T) {
 	}
 }
 
+// What a server accepts, it has to be able to load again. Paths add up over many
+// patches, each of which is harmless.
+func TestAcceptedPatchesPassCheck(t *testing.T) {
+	doc := crdt.NewDocument(crdt.MinSessionID)
+	index := NewPathIndex(doc.Model())
+	try := func(fn func(tx *crdt.Tx) error) bool {
+		p := must(doc.BuildPatch(fn))
+		if _, err := index.InspectPatch(p); err != nil {
+			if !errors.Is(err, ErrTooComplex) {
+				t.Fatal(err)
+			}
+			return false
+		}
+		must(index.Apply(p))
+		return true
+	}
+	var root, top crdt.ID
+	if !try(func(tx *crdt.Tx) error { // 2^9 paths to the last one
+		root = tx.Obj()
+		tx.SetVal(crdt.ZeroID, root)
+		top = tx.Obj()
+		tx.SetObj(root, []crdt.ObjEntry{{Key: "0", Value: top}})
+		for node, i := top, 0; i < 9; i++ {
+			next := tx.Obj()
+			tx.SetObj(node, []crdt.ObjEntry{{Key: "a", Value: next}, {Key: "b", Value: next}})
+			node = next
+		}
+		return nil
+	}) {
+		t.Fatal("valid patch refused")
+	}
+	for i, want := range []bool{true, false} {
+		if got := try(func(tx *crdt.Tx) error {
+			tx.SetObj(root, []crdt.ObjEntry{{Key: fmt.Sprint(i + 1), Value: top}})
+			return nil
+		}); got != want {
+			t.Errorf("use %d of a shared node: accepted %v", i+2, got)
+		}
+		if err := index.Check(); err != nil {
+			t.Fatalf("accepted by InspectPatch, but %v", err)
+		}
+	}
+
+	// Random references between random nodes.
+	refused := 0
+	for seed := range int64(60) {
+		rng := rand.New(rand.NewSource(seed))
+		doc = crdt.NewDocument(crdt.MinSessionID)
+		index = NewPathIndex(doc.Model())
+		var nodes []crdt.ID
+		for range 60 {
+			if !try(func(tx *crdt.Tx) error {
+				add := func() {
+					id := tx.Obj()
+					if len(nodes) == 0 {
+						tx.SetVal(crdt.ZeroID, id)
+					}
+					nodes = append(nodes, id)
+				}
+				add()
+				for range rng.Intn(6) {
+					i := rng.Intn(len(nodes))
+					parent, child := nodes[i], nodes[min(i+rng.Intn(4), len(nodes)-1)]
+					if child.GreaterThan(parent) {
+						tx.SetObj(parent, []crdt.ObjEntry{{Key: fmt.Sprint(rng.Intn(20)), Value: child}})
+					}
+				}
+				return nil
+			}) {
+				refused++
+				nodes = nodes[:len(nodes)-1]
+			}
+			if err := index.Check(); err != nil {
+				t.Fatalf("seed %d: accepted by InspectPatch, but %v", seed, err)
+			}
+		}
+	}
+	if refused < 100 {
+		t.Errorf("only %d patches refused; the test lost its bite", refused)
+	}
+}
+
 // Long keys must not be multiplied by the number of nodes below them.
 func TestInspectPatchMemory(t *testing.T) {
 	doc := crdt.NewDocument(crdt.MinSessionID)
