@@ -150,6 +150,28 @@ start, end, ok := crdt.ResolveSelection(str, sel)
 
 `AnchorAt` and `ResolveAnchor` work on single positions. `BiasLeft` sticks to the character before the position, `BiasRight` to the one after it.
 
+### Paths and change events
+
+Package `observe` maps nodes to locations in the JSON view. `InspectPatch` tells what a patch would change *before* it is applied, `Apply` returns what did change.
+
+```go
+index := observe.NewPathIndex(doc.Model())
+
+// Server: refuse patches that touch a locked field.
+lock := observe.Path{observe.Key("anamnesis"), observe.Key("q1")}
+paths, err := index.InspectPatch(patch)
+locked := slices.ContainsFunc(paths, lock.Overlaps)
+
+// Client: update only what changed.
+events, err := index.Apply(patch)
+for _, e := range events {
+    switch e.Kind {
+    case observe.TextSplice: // e.Path, e.Offset, e.DeleteLen, e.Text
+    case observe.Set:        // e.Path, e.Old, e.New
+    }
+}
+```
+
 ### Document API Reference
 
 | Method | Description |
