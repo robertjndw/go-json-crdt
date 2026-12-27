@@ -283,9 +283,9 @@ func sampleDocument() (doc *crdt.Document, id func(path ...string) crdt.ID) {
 	doc = crdt.NewDocument(crdt.MinSessionID)
 	must(doc.Transaction(func(tx *crdt.Tx) error {
 		tx.SetVal(crdt.ZeroID, tx.JSONWithOptions(map[string]any{
-			"title": "draft",
+			"title":    "draft",
 			"sections": map[string]any{"s1": map[string]any{"text": "since when?"}, "s2": map[string]any{"text": "fever?"}},
-			"items":     []any{map[string]any{"n": 1.0}, map[string]any{"n": 2.0}},
+			"items":    []any{map[string]any{"n": 1.0}, map[string]any{"n": 2.0}},
 		}, crdt.JSONOptions{Kind: func(path []any, v any) crdt.NodeKind { return crdt.KindStr }}))
 		return nil
 	}))
