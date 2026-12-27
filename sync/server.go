@@ -191,6 +191,9 @@ func (s *ServerSession) commit(p *crdt.Patch, policy Policy, persist Persist) (C
 	c := Commit{Rev: s.rev + 1, Patch: p}
 	if persist != nil {
 		if err := persist(c); err != nil {
+			if errors.Is(err, ErrRejected) { // only a policy can reject a patch
+				return Commit{}, fmt.Errorf("sync: persisting revision %d: %v", c.Rev, err)
+			}
 			return Commit{}, fmt.Errorf("sync: persisting revision %d: %w", c.Rev, err)
 		}
 	}
@@ -224,6 +227,11 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 		op := &p.Ops[i]
 		if items += len(op.Spans) + len(op.ObjEntries) + len(op.VecEntries); items > maxItems {
 			return fmt.Errorf("%w: too many spans or entries", ErrInvalidPatch)
+		}
+		for _, s := range op.Spans {
+			if s.Length < 0 || s.Length > maxLead || s.ID.Seq > maxSeq {
+				return fmt.Errorf("%w: timespan %v of length %d", ErrInvalidPatch, s.ID, s.Length)
+			}
 		}
 		if op.ID != next {
 			return fmt.Errorf("%w: operation %d has ID %v instead of %v", ErrInvalidPatch, i, op.ID, next)

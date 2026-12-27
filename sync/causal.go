@@ -29,25 +29,41 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 		}
 		return fmt.Errorf("%w: node %v", ErrMissingDependency, id)
 	}
+	// Reading all chunks of a node for every operation would take too long.
+	existing := make(map[crdt.ID][]crdt.IDSpan)
+	lookups := make(map[crdt.ID]int)
 	needElements := func(node crdt.ID, spans ...crdt.IDSpan) error {
 		want := crdt.NormalizeSpans(spans)
 		missing := 0
 		for _, s := range want {
-			missing += s.Length
+			missing += s.Length - covered(s, inserted[node])
 		}
-		for _, s := range inserted[node] {
-			missing -= covered(s, want)
+		if missing == 0 {
+			return nil
 		}
+		var chunks chunkList
 		switch n := m.Index.Get(node).(type) {
 		case nil: // created by this patch
 		case *crdt.StrNode:
-			missing -= chunksCovered(n.Chunks, want)
+			chunks = chunksOf(n.Chunks)
 		case *crdt.BinNode:
-			missing -= chunksCovered(n.Chunks, want)
+			chunks = chunksOf(n.Chunks)
 		case *crdt.ArrNode:
-			missing -= chunksCovered(n.Chunks, want)
+			chunks = chunksOf(n.Chunks)
 		default:
 			return nil // not a sequence: the operation has no effect anywhere
+		}
+		if lookups[node]++; lookups[node] <= 4 {
+			chunks(func(s crdt.IDSpan) { missing -= covered(s, want) })
+		} else {
+			if existing[node] == nil && chunks != nil {
+				var all []crdt.IDSpan
+				chunks(func(s crdt.IDSpan) { all = append(all, s) })
+				existing[node] = crdt.NormalizeSpans(all)
+			}
+			for _, s := range want {
+				missing -= covered(s, existing[node])
+			}
 		}
 		if missing > 0 {
 			return fmt.Errorf("%w: %d elements of %v", ErrMissingDependency, missing, node)
@@ -69,33 +85,42 @@ func CheckDependencies(m *crdt.Model, p *crdt.Patch) error {
 				return err
 			}
 		}
-		var err error
+		var nodes []crdt.ID
+		var elements []crdt.IDSpan
 		switch op.Op {
 		case crdt.OpInsVal:
-			err = needNode(op.InsValID)
+			nodes = []crdt.ID{op.InsValID}
 		case crdt.OpInsObj:
 			for _, e := range op.ObjEntries {
-				err = errors.Join(err, needNode(e.Value))
+				nodes = append(nodes, e.Value)
 			}
 		case crdt.OpInsVec:
 			for _, e := range op.VecEntries {
-				err = errors.Join(err, needNode(e.Value))
+				nodes = append(nodes, e.Value)
 			}
 		case crdt.OpInsStr, crdt.OpInsBin, crdt.OpInsArr:
-			for _, id := range op.ArrData {
-				err = errors.Join(err, needNode(id))
-			}
+			nodes = op.ArrData
 			if op.Ref != op.Node {
-				err = errors.Join(err, needElements(op.Node, crdt.IDSpan{ID: op.Ref, Length: 1}))
+				elements = []crdt.IDSpan{{ID: op.Ref, Length: 1}}
 			}
-			inserted[op.Node] = append(inserted[op.Node], crdt.IDSpan{ID: op.ID, Length: op.Span()})
 		case crdt.OpUpdArr:
-			err = errors.Join(needNode(op.UpdArrID), needElements(op.Node, crdt.IDSpan{ID: op.Ref, Length: 1}))
+			nodes = []crdt.ID{op.UpdArrID}
+			elements = []crdt.IDSpan{{ID: op.Ref, Length: 1}}
 		case crdt.OpDel:
-			err = needElements(op.Node, op.Spans...)
+			elements = op.Spans
 		}
-		if err != nil {
-			return err
+		for _, id := range nodes {
+			if err := needNode(id); err != nil {
+				return err
+			}
+		}
+		if len(elements) > 0 {
+			if err := needElements(op.Node, elements...); err != nil {
+				return err
+			}
+		}
+		if span := op.Span(); op.Op >= crdt.OpInsStr && op.Op <= crdt.OpInsArr && span > 0 {
+			inserted[op.Node] = append(inserted[op.Node], crdt.IDSpan{ID: op.ID, Length: span})
 		}
 	}
 	return nil
@@ -114,7 +139,8 @@ func overlap(a, b crdt.IDSpan) int {
 	return int(end - start)
 }
 
-// covered returns how many IDs of s are in spans, which must be normalized.
+// covered returns how many IDs of s are in spans, which must be sorted by session
+// and sequence number, and not overlap.
 func covered(s crdt.IDSpan, spans []crdt.IDSpan) int {
 	// First span that ends after s starts.
 	i, _ := slices.BinarySearchFunc(spans, s, func(a, s crdt.IDSpan) int {
@@ -137,12 +163,15 @@ func covered(s crdt.IDSpan, spans []crdt.IDSpan) int {
 	return n
 }
 
-func chunksCovered[T any](chunks []*crdt.RGAChunk[T], spans []crdt.IDSpan) int {
-	n := 0
-	for _, c := range chunks {
-		n += covered(crdt.IDSpan{ID: c.ID, Length: c.Span}, spans)
+// chunkList calls a function with the IDs of every chunk.
+type chunkList func(yield func(crdt.IDSpan))
+
+func chunksOf[T any](chunks []*crdt.RGAChunk[T]) chunkList {
+	return func(yield func(crdt.IDSpan)) {
+		for _, c := range chunks {
+			yield(crdt.IDSpan{ID: c.ID, Length: c.Span})
+		}
 	}
-	return n
 }
 
 // CausalBuffer applies patches that may arrive out of order. A patch whose

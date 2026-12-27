@@ -93,7 +93,7 @@ func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 			return nil, fmt.Errorf("'detached' must be an array")
 		}
 		for _, node := range nodes {
-			if _, err := decodeChildVerbose(node, m.Index); err != nil {
+			if _, err := decodeChildVerbose(ZeroID, node, m.Index); err != nil {
 				return nil, fmt.Errorf("decode detached: %w", err)
 			}
 		}
@@ -359,16 +359,33 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 
 // decodeChildVerbose decodes a child node, or the bare ID that stands for a node
 // that did not exist when the model was encoded.
-func decodeChildVerbose(raw any, index *Index) (ID, error) {
-	data, ok := raw.(map[string]any)
-	if !ok {
-		return decodeVerboseID(raw)
+func decodeChildVerbose(parent ID, raw any, index *Index) (ID, error) {
+	var id ID
+	if data, ok := raw.(map[string]any); ok {
+		node, err := decodeNodeVerbose(data, index)
+		if err != nil {
+			return ZeroID, err
+		}
+		id = node.NodeID()
+	} else {
+		var err error
+		if id, err = decodeVerboseID(raw); err != nil {
+			return ZeroID, err
+		}
 	}
-	node, err := decodeNodeVerbose(data, index)
-	if err != nil {
-		return ZeroID, err
+	// This is always the case, and rules out cycles.
+	if !id.GreaterThan(parent) {
+		return ZeroID, fmt.Errorf("node %v is older than its parent %v", id, parent)
 	}
-	return node.NodeID(), nil
+	return id, nil
+}
+
+func decodeSpanVerbose(raw any) (int, error) {
+	span, err := asInt(raw)
+	if err == nil && span < 0 {
+		err = fmt.Errorf("negative span")
+	}
+	return span, err
 }
 
 func decodeNodeVerbose(data map[string]any, index *Index) (Node, error) {
@@ -456,7 +473,7 @@ func decodeConNodeVerbose(id ID, data map[string]any, index *Index) (*ConNode, e
 func decodeValNodeVerbose(id ID, data map[string]any, index *Index) (*ValNode, error) {
 	node := &ValNode{ID: id}
 	if valRaw, ok := data["value"]; ok {
-		child, err := decodeChildVerbose(valRaw, index)
+		child, err := decodeChildVerbose(id, valRaw, index)
 		if err != nil {
 			return nil, fmt.Errorf("decode val child: %w", err)
 		}
@@ -482,7 +499,7 @@ func decodeObjNodeVerbose(id ID, data map[string]any, index *Index) (*ObjNode, e
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			child, err := decodeChildVerbose(mapObj[key], index)
+			child, err := decodeChildVerbose(id, mapObj[key], index)
 			if err != nil {
 				return nil, fmt.Errorf("decode obj child %q: %w", key, err)
 			}
@@ -509,7 +526,10 @@ func decodeVecNodeVerbose(id ID, data map[string]any, index *Index) (*VecNode, e
 			if err != nil {
 				return nil, err
 			}
-			child, err := decodeChildVerbose(tuple[1], index)
+			if idx < 0 || idx > 255 {
+				return nil, ErrIndexOutOfRange
+			}
+			child, err := decodeChildVerbose(id, tuple[1], index)
 			if err != nil {
 				return nil, fmt.Errorf("decode vec child %d: %w", idx, err)
 			}
@@ -538,7 +558,7 @@ func decodeStrNodeVerbose(id ID, data map[string]any, index *Index) (*StrNode, e
 			}
 			c := &RGAChunk[string]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -584,7 +604,7 @@ func decodeBinNodeVerbose(id ID, data map[string]any, index *Index) (*BinNode, e
 			}
 			c := &RGAChunk[[]byte]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -627,7 +647,7 @@ func decodeArrNodeVerbose(id ID, data map[string]any, index *Index) (*ArrNode, e
 			}
 			c := &RGAChunk[[]ID]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -640,7 +660,7 @@ func decodeArrNodeVerbose(id ID, data map[string]any, index *Index) (*ArrNode, e
 				}
 				ids := make([]ID, 0, len(elements))
 				for _, elemRaw := range elements {
-					child, err := decodeChildVerbose(elemRaw, index)
+					child, err := decodeChildVerbose(id, elemRaw, index)
 					if err != nil {
 						return nil, err
 					}

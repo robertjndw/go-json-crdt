@@ -705,6 +705,21 @@ func TestDecodeModelKeepsEncoderAsPeer(t *testing.T) {
 // ============================================================
 
 // ns/op must not depend on the number of nodes in the document.
+func TestVerboseDecoderRejectsInvalidModels(t *testing.T) {
+	for name, node := range map[string]string{
+		"cycle":            `{"type":"val","id":[65536,1],"value":[65536,1]}`,
+		"older child":      `{"type":"obj","id":[65536,5],"map":{"a":{"type":"con","id":[65536,4],"value":1}}}`,
+		"negative span":    `{"type":"str","id":[65536,1],"chunks":[{"id":[65536,2],"span":-1}]}`,
+		"negative index":   `{"type":"vec","id":[65536,1],"entries":[[-1,[65536,2]]]}`,
+		"index beyond 255": `{"type":"vec","id":[65536,1],"entries":[[256,[65536,2]]]}`,
+	} {
+		doc := `{"time":[[65536,9]],"root":{"type":"val","id":[0,0],"value":` + node + `}}`
+		if m, err := UnmarshalModelVerbose([]byte(doc), MinSessionID); err == nil {
+			t.Errorf("%s: accepted as %v", name, m.Root)
+		}
+	}
+}
+
 func BenchmarkModelApply(b *testing.B) {
 	for _, size := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("nodes=%d", size), func(b *testing.B) {

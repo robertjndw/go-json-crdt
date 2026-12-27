@@ -9,6 +9,7 @@ import (
 	"strings"
 	gosync "sync"
 	"testing"
+	"time"
 
 	crdt "github.com/robertjndw/go-json-crdt"
 	"github.com/robertjndw/go-json-crdt/observe"
@@ -207,6 +208,7 @@ func TestTransientErrorsAreRetryable(t *testing.T) {
 	var stored []Commit
 	failPolicy := func([]observe.Path, *crdt.Patch) error { return outage }
 	failPersist := func(Commit) error { return outage }
+	failRejected := func(Commit) error { return ErrRejected } // storage cannot reject
 	store := func(c Commit) error { stored = append(stored, c); return nil }
 
 	server, id := newServer("x")
@@ -223,9 +225,9 @@ func TestTransientErrorsAreRetryable(t *testing.T) {
 		for reason, args := range map[string]struct {
 			Policy
 			Persist
-		}{"policy": {failPolicy, store}, "persist": {nil, failPersist}} {
+		}{"policy": {failPolicy, store}, "persist": {nil, failPersist}, "persist with the wrong error": {nil, failRejected}} {
 			c, err := call(args.Policy, args.Persist)
-			if !errors.Is(err, outage) || errors.Is(err, ErrRejected) || c != (Commit{}) {
+			if err == nil || reason != "persist with the wrong error" && !errors.Is(err, outage) || errors.Is(err, ErrRejected) || c != (Commit{}) {
 				t.Errorf("%s, %s fails: got %+v, %v", name, reason, c, err)
 			}
 		}
@@ -369,6 +371,8 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
 			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
 		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
+		"huge span":        crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: maxLead + 1}})}),
+		"negative span":    crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.DelOp(id["x"], []crdt.IDSpan{{ID: crdt.NewID(sid+1, 1), Length: -1}})}),
 		"inconsistent ID":  badID,
 		"unknown opcode":   crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{{Op: 42, Node: id["x"]}}),
 	} {
@@ -685,6 +689,29 @@ func TestCheckDependencies(t *testing.T) {
 		err := CheckDependencies(doc.Model(), crdt.NewPatch(crdt.NewID(sid+1, 100), []crdt.Operation{tc.op}))
 		if tc.ok != (err == nil) || !tc.ok && !errors.Is(err, ErrMissingDependency) {
 			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// The limits for patches are useless if checking one takes quadratic time.
+func TestCheckDependenciesOfManyOperations(t *testing.T) {
+	doc := crdt.NewDocument(sid)
+	strID, _, _ := doc.SetRootStr()
+	for i := range 2000 {
+		must(doc.StrInsertAt(strID, i/2, "x"))
+	}
+	first := doc.Model().Index.Get(strID).(*crdt.StrNode).Chunks[0].ID
+	for name, ref := range map[string]crdt.ID{"own": crdt.NewID(sid+1, 100_000), "existing": first} {
+		ops := []crdt.Operation{crdt.InsStrOp(strID, strID, "a")}
+		for len(ops) < maxOps {
+			ops = append(ops, crdt.InsStrOp(strID, ref, "a"))
+		}
+		start := time.Now()
+		if err := CheckDependencies(doc.Model(), crdt.NewPatch(crdt.NewID(sid+1, 100_000), ops)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if took := time.Since(start); took > 2*time.Second { // about 10 ms
+			t.Errorf("%s: took %v", name, took)
 		}
 	}
 }
