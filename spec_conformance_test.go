@@ -370,7 +370,7 @@ func TestSpecModelNodes(t *testing.T) {
 func TestCoreAvoidsReflection(t *testing.T) {
 	jsonCodecs := []string{"codec.go", "model_codec.go", "model_codec_compact.go"}
 	binaryCodecs := []string{"binary.go", "codec_binary.go", "model_codec_binary.go"}
-	for _, pattern := range []string{"*.go", "observe/*.go", "sync/*.go"} {
+	for _, pattern := range []string{"*.go", "observe/*.go", "sync/*.go", "presence/*.go", "wasm/*.go"} {
 		for _, name := range must(filepath.Glob(pattern)) {
 			if strings.HasSuffix(name, "_test.go") || slices.Contains(jsonCodecs, name) {
 				continue
