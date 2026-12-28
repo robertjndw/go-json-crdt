@@ -229,7 +229,7 @@ func sampleCodecPatch() *Patch {
 func TestJSONCodecsKeepLargeIntegers(t *testing.T) {
 	values := []any{
 		int64(1<<53 + 1), int64(-1<<53 - 1), int64(math.MinInt64), uint64(math.MaxUint64), // exact
-		float64(1<<53 - 1), -5.0, 0.5, 1e300, // as before
+		float64(1<<53 - 1), -5.0, 0.5, 1e20, 1e300, // as before, 1e20 without an exponent in JSON
 	}
 	value := append(slices.Clone(values), map[string]any{"nested": values})
 	doc := NewDocument(MinSessionID)
