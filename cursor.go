@@ -12,6 +12,10 @@ type AnchorBias uint8
 const (
 	// BiasLeft sticks to the element before the position. Content inserted at
 	// the position ends up behind the anchor. This is the usual choice for a caret.
+	//
+	// Once that element is deleted, content inserted at the position ends up before
+	// the anchor instead: it follows the remaining element on the left, which comes
+	// before the deleted one.
 	BiasLeft AnchorBias = iota
 	// BiasRight sticks to the element after the position. Content inserted at
 	// the position pushes the anchor along.
@@ -121,7 +125,9 @@ func rgaResolveAnchor[T any](chunks []*RGAChunk[T], a Anchor) (int, bool) {
 
 // SelectionAt returns the selection between two offsets of a node. The anchors
 // stick to the selected content, so that text inserted at either edge stays
-// outside of it. If both offsets are equal, the result is a caret.
+// outside of it. This does not hold at the right edge once the last selected
+// element was deleted, see BiasLeft. If both offsets are equal, the result is a
+// caret.
 func SelectionAt(node Node, anchor, head int) (Selection, error) {
 	anchorBias, headBias := BiasLeft, BiasLeft
 	if anchor < head {
