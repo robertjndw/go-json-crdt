@@ -735,11 +735,21 @@ func TestDecodeModelKeepsEncoderAsPeer(t *testing.T) {
 // Benchmarks
 // ============================================================
 
-// ns/op must not depend on the number of nodes in the document.
+// The specification lets the root of an empty document point to con 0.0.
+func TestVerboseDecoderAcceptsVirtualConstant(t *testing.T) {
+	for _, value := range []string{`{"type":"con","id":[0,0]}`, `[0,0]`} {
+		m, err := UnmarshalModelVerbose([]byte(`{"time":[[65536,1]],"root":{"type":"val","id":[0,0],"value":`+value+`}}`), MinSessionID)
+		if err != nil || !IsUndefined(m.View()) || m.Index.Len() != 0 {
+			t.Errorf("%s: got %v", value, err)
+		}
+	}
+}
+
 func TestVerboseDecoderRejectsInvalidModels(t *testing.T) {
 	for name, node := range map[string]string{
 		"cycle":            `{"type":"val","id":[65536,1],"value":[65536,1]}`,
 		"older child":      `{"type":"obj","id":[65536,5],"map":{"a":{"type":"con","id":[65536,4],"value":1}}}`,
+		"object 0.0":       `{"type":"obj","id":[0,0],"map":{"a":[0,0]}}`,
 		"negative span":    `{"type":"str","id":[65536,1],"chunks":[{"id":[65536,2],"span":-1}]}`,
 		"negative index":   `{"type":"vec","id":[65536,1],"entries":[[-1,[65536,2]]]}`,
 		"index beyond 255": `{"type":"vec","id":[65536,1],"entries":[[256,[65536,2]]]}`,
@@ -751,6 +761,7 @@ func TestVerboseDecoderRejectsInvalidModels(t *testing.T) {
 	}
 }
 
+// ns/op must not depend on the number of nodes in the document.
 func BenchmarkModelApply(b *testing.B) {
 	for _, size := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("nodes=%d", size), func(b *testing.B) {

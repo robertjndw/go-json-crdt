@@ -203,6 +203,10 @@ events, err = client.Receive(commit)      // remote patch or confirmation of an 
 discarded, err := client.Reject(patch.ID) // also drops edits that build on the patch
 ```
 
+After a restart, load the last snapshot and pass the commits that you have stored: `sync.NewServerSession(model, rev, commits...)`. A client that did not hear back submits its patch again, and then gets the original answer. Rejections are not remembered across restarts.
+
+**Snapshots contain old values.** Replaced and deleted values stay in the document, because patches under way may still refer to them. Snapshots therefore grow with the number of edits, and everybody who loads one can read what was overwritten. To get rid of old values for good, create a new document from the view.
+
 Messages may be delayed, reordered and duplicated. Every client session needs a fresh random session ID. The package documentation explains the protocol and why the server keeps the IDs assigned by clients. `CausalBuffer` and `CheckDependencies` handle out-of-order patches without a server.
 
 ### Document API Reference

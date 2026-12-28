@@ -214,6 +214,9 @@ func (b *CausalBuffer) Held() int { return len(b.held) }
 
 // Apply applies the patch, followed by all held patches that it unblocks. It
 // returns the applied patches in order; the result is empty if p is held back.
+//
+// If applying p itself fails, it is up to the caller to try again. A held patch
+// that fails stays in the buffer, see Retry.
 func (b *CausalBuffer) Apply(p *crdt.Patch) (applied []*crdt.Patch, err error) {
 	if err := CheckDependencies(b.model, p); err != nil {
 		if b.Strict || !errors.Is(err, ErrMissingDependency) {
@@ -235,23 +238,37 @@ func (b *CausalBuffer) Apply(p *crdt.Patch) (applied []*crdt.Patch, err error) {
 	if err := b.apply(p); err != nil {
 		return nil, err
 	}
-	applied = append(applied, p)
+	b.held = slices.DeleteFunc(b.held, func(h *crdt.Patch) bool { return h.ID == p.ID })
+	unblocked, err := b.Retry()
+	return append([]*crdt.Patch{p}, unblocked...), err
+}
 
+// Retry applies all held patches whose dependencies have arrived, and returns them
+// in order. Apply does this too, so it is only needed after an error.
+//
+// A patch that fails is kept for the next call of Apply or Retry, unless the error
+// wraps ErrRejected: then it is refused for good and dropped.
+func (b *CausalBuffer) Retry() (applied []*crdt.Patch, err error) {
+	failed := make(map[crdt.ID]bool) // once per call is enough
 	for progress := true; progress; {
 		progress = false
 		for i := 0; i < len(b.held); i++ {
 			next := b.held[i]
-			if CheckDependencies(b.model, next) != nil {
+			if failed[next.ID] || CheckDependencies(b.model, next) != nil {
 				continue
+			}
+			if applyErr := b.apply(next); applyErr != nil {
+				err = errors.Join(err, fmt.Errorf("patch %v: %w", next.ID, applyErr))
+				if !errors.Is(applyErr, ErrRejected) {
+					failed[next.ID] = true
+					continue
+				}
+			} else {
+				applied = append(applied, next)
+				progress = true
 			}
 			b.held = slices.Delete(b.held, i, i+1)
 			i--
-			if applyErr := b.apply(next); applyErr != nil {
-				err = errors.Join(err, applyErr) // invalid; the others are unaffected
-				continue
-			}
-			applied = append(applied, next)
-			progress = true
 		}
 	}
 	return applied, err
@@ -288,14 +305,26 @@ func RebaseBatch(patches []*crdt.Patch, newSeq uint64) []*crdt.Patch {
 	return out
 }
 
-// dependsOn reports whether p refers to anything created by one of the others.
-func dependsOn(p *crdt.Patch, others []*crdt.Patch) bool {
-	found := false
-	p.RewriteTime(func(id crdt.ID) crdt.ID { // visits every ID in the patch
-		for _, o := range others {
-			found = found || overlaps(crdt.IDSpan{ID: o.ID, Length: o.TotalSpan()}, crdt.IDSpan{ID: id, Length: 1})
+// idsOf returns the IDs that a patch has used up.
+func idsOf(p *crdt.Patch) crdt.IDSpan { return crdt.IDSpan{ID: p.ID, Length: p.TotalSpan()} }
+
+// dependsOn reports whether p refers to any of the IDs in spans, which must be
+// normalized.
+func dependsOn(p *crdt.Patch, spans []crdt.IDSpan) bool {
+	if len(spans) == 0 {
+		return false
+	}
+	in := func(id crdt.ID) bool { return overlapsAny(crdt.IDSpan{ID: id, Length: 1}, spans) }
+	for i := range p.Ops {
+		op := &p.Ops[i]
+		constant, _ := op.Value.(crdt.ID)
+		if in(op.Node) || in(op.Ref) || in(op.InsValID) || in(op.UpdArrID) || in(constant) ||
+			slices.ContainsFunc(op.ObjEntries, func(e crdt.ObjEntry) bool { return in(e.Value) }) ||
+			slices.ContainsFunc(op.VecEntries, func(e crdt.VecEntry) bool { return in(e.Value) }) ||
+			slices.ContainsFunc(op.ArrData, in) ||
+			slices.ContainsFunc(op.Spans, func(s crdt.IDSpan) bool { return overlapsAny(s, spans) }) {
+			return true
 		}
-		return id
-	})
-	return found
+	}
+	return false
 }

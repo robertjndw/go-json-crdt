@@ -92,7 +92,7 @@ func TestRejectKeepsIndependentEdits(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	c1 := must(submitTo(server, y1, lock("x")))
-	if _, err := submitTo(server, x2, lock("x")); !errors.Is(err, ErrMissingDependency) {
+	if _, err := submitTo(server, x2, lock("x")); !errors.Is(err, ErrRejected) || errors.Is(err, ErrMissingDependency) {
 		t.Fatalf("got %v", err)
 	}
 	c2 := must(submitTo(server, y2, lock("x")))
@@ -279,7 +279,7 @@ func TestRejectRace(t *testing.T) {
 	accept(other, lock("x"))
 	accept(y1, lock("x"))
 	// The lock is gone before the client learns of the rejection.
-	if _, err := submitTo(server, x2, nil); !errors.Is(err, ErrMissingDependency) {
+	if _, err := submitTo(server, x2, nil); !errors.Is(err, ErrRejected) {
 		t.Fatalf("x2: got %v", err)
 	}
 	accept(x3, nil)
@@ -853,5 +853,101 @@ func TestRebaseBatch(t *testing.T) {
 	}
 	if moved[0].ID.Seq != 5000 || moved[1].ID != moved[0].EndID() || moved[2].ID != moved[1].EndID() {
 		t.Errorf("got %v, %v, %v", moved[0].ID, moved[1].ID, moved[2].ID)
+	}
+}
+
+func TestResubmitAfterRestart(t *testing.T) {
+	server, id := newServer("x")
+	a := connect(server, sid)
+	p := a.mustEdit(text(id["x"], 0, 0, "ab"))
+	c := must(submitTo(server, p, nil)) // the author does not hear of it
+	m, rev := server.Snapshot()
+
+	restarted := must(NewServerSession(m, rev, c))
+	if again, err := submitTo(restarted, p, lock("x")); err != nil || again.Rev != c.Rev {
+		t.Errorf("got revision %d, %v", again.Rev, err)
+	}
+	if _, now := restarted.Snapshot(); now != rev {
+		t.Errorf("committed again as %d", now)
+	}
+	if _, err := NewServerSession(crdt.NewServerModel(1), rev-1, c); err == nil {
+		t.Error("accepted a commit that the document cannot contain")
+	}
+}
+
+func TestPatchesOnRejectedOnesAreRejected(t *testing.T) {
+	server, id := newServer("x", "y")
+	a := connect(server, sid)
+	x1 := a.mustEdit(text(id["x"], 0, 0, "ab"))
+	x2 := a.mustEdit(text(id["x"], 1, 0, "c"))
+	x3 := a.mustEdit(text(id["x"], 1, 1, "")) // deletes what x2 has inserted
+	y := a.mustEdit(text(id["y"], 0, 0, "y"))
+	if _, err := submitTo(server, x3, nil); !errors.Is(err, ErrMissingDependency) {
+		t.Errorf("too early: got %v", err)
+	}
+	submitTo(server, x1, lock("x"))
+	for i, p := range []*crdt.Patch{x2, x3} { // in the meantime, the lock was released
+		if _, err := submitTo(server, p, nil); !errors.Is(err, ErrRejected) {
+			t.Errorf("%d: got %v", i, err)
+		}
+	}
+	must(submitTo(server, y, nil))
+}
+
+func TestCausalBufferKeepsPatchesThatFail(t *testing.T) {
+	author := crdt.NewDocument(sid)
+	strID, p1, _ := author.SetRootStr()
+	p2 := must(author.StrInsertAt(strID, 0, "a"))
+	p3 := must(author.StrInsertAt(strID, 1, "b"))
+	other := must(author.StrInsertAt(strID, 0, "c")) // independent of the others
+
+	m := crdt.NewModel(sid + 1)
+	var fail error
+	calls := 0
+	b := NewCausalBuffer(m, func(p *crdt.Patch) error {
+		if p.ID == p2.ID {
+			if calls++; fail != nil {
+				return fail
+			}
+		}
+		return m.Apply(p)
+	})
+	for _, p := range []*crdt.Patch{p3, p2, other} {
+		must(b.Apply(p))
+	}
+	fail = errors.New("no connection")
+	applied, err := b.Apply(p1)
+	if !errors.Is(err, fail) || !strings.Contains(err.Error(), p2.ID.String()) || !slices.Equal(applied, []*crdt.Patch{p1, other}) || b.Held() != 2 || calls != 1 {
+		t.Errorf("got %v, %v, holds %d after %d calls", applied, err, b.Held(), calls)
+	}
+	fail = nil
+	if applied := must(b.Apply(p2)); !slices.Equal(applied, []*crdt.Patch{p2, p3}) || b.Held() != 0 || m.View() != "cab" {
+		t.Errorf("got %v, holds %d, view %v", applied, b.Held(), m.View())
+	}
+
+	// Refused for good.
+	m = crdt.NewModel(sid + 1)
+	must(b.Retry())
+	b.model, fail = m, fmt.Errorf("%w: locked", ErrRejected)
+	must(b.Apply(p2))
+	if applied, err := b.Apply(p1); !errors.Is(err, ErrRejected) || len(applied) != 1 || b.Held() != 0 {
+		t.Errorf("got %v, %v, holds %d", applied, err, b.Held())
+	}
+}
+
+// Took seconds.
+func TestRejectLongText(t *testing.T) {
+	const n = 40_000
+	server, id := newServer("x", "y")
+	a := connect(server, sid)
+	must(a.Receive(must(submitTo(server, a.mustEdit(text(id["y"], 0, 0, strings.Repeat("y", n))), nil))))
+	paste := a.mustEdit(text(id["x"], 0, 0, strings.Repeat("ä", n)))
+	a.mustEdit(text(id["y"], 0, n, ""))
+	start := time.Now()
+	if lost := must(a.Reject(paste.ID)); len(lost) != 1 || len(a.Pending()) != 1 {
+		t.Errorf("lost %d", len(lost))
+	}
+	if took := time.Since(start); took > time.Second { // about 2 ms
+		t.Errorf("took %v", took)
 	}
 }

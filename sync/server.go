@@ -111,6 +111,8 @@ type ServerSession struct {
 	// ponytail: grows with the number of patches, like the document itself; prune
 	// by age if sessions live long enough for this to matter.
 	decided map[crdt.ID]decision
+	// The IDs in the rejected patches of each client. They will never exist.
+	rejected map[uint64][]crdt.IDSpan
 }
 
 type decision struct {
@@ -121,22 +123,37 @@ type decision struct {
 // NewServerSession starts a session with a document at the given revision. The
 // model must use the server clock: create it with crdt.NewServerModel, or decode
 // a snapshot with crdt.SessionServer as session ID. The session takes ownership.
-func NewServerSession(m *crdt.Model, rev uint64) (*ServerSession, error) {
+//
+// After a restart, pass the commits that have been persisted, at least those that
+// authors may not have heard of: they are in the document already, and only serve
+// to answer patches that are submitted again. Without them, such a patch would be
+// committed twice, or rejected although it is part of the document. Rejections are
+// forgotten in any case, so a rejected patch is judged anew.
+func NewServerSession(m *crdt.Model, rev uint64, persisted ...Commit) (*ServerSession, error) {
 	if m.Clock.SessionID != crdt.SessionServer {
 		return nil, fmt.Errorf("sync: model belongs to session %d instead of the server", m.Clock.SessionID)
 	}
+	decided := make(map[crdt.ID]decision, len(persisted))
+	for _, c := range persisted {
+		if c.Patch == nil || c.Rev > rev {
+			return nil, fmt.Errorf("sync: commit %d is not part of the document at revision %d", c.Rev, rev)
+		}
+		decided[c.Patch.ID] = decision{commit: c}
+	}
 	return &ServerSession{
-		doc:     crdt.NewDocumentFromModel(m),
-		index:   observe.NewPathIndex(m),
-		rev:     rev,
-		decided: make(map[crdt.ID]decision),
+		doc:      crdt.NewDocumentFromModel(m),
+		index:    observe.NewPathIndex(m),
+		rev:      rev,
+		decided:  decided,
+		rejected: make(map[uint64][]crdt.IDSpan),
 	}, nil
 }
 
 // Submit commits a client's patch, unless policy refuses it or persist fails. Both
 // may be nil. See the package documentation for how to handle the result.
 // Submitting a patch again after a decision returns the original outcome, without
-// calling policy or persist.
+// calling policy or persist; after a restart, see NewServerSession. A patch that
+// builds on a rejected one is rejected as well.
 //
 // sessionID is the session of the client the patch came from, as established when
 // it connected. Never take it from the patch: clients could then speak for each
@@ -152,14 +169,24 @@ func (s *ServerSession) Submit(sessionID uint64, p *crdt.Patch, policy Policy, p
 	if d, ok := s.decided[p.ID]; ok {
 		return d.commit, d.err
 	}
-	if err := CheckDependencies(s.doc.Model(), p); err != nil {
-		return Commit{}, err
-	}
-	c, err := s.commit(p, policy, persist)
+	c, err := s.decide(p, policy, persist)
 	if err == nil || errors.Is(err, ErrRejected) {
 		s.decided[p.ID] = decision{commit: c, err: err}
 	}
+	if errors.Is(err, ErrRejected) {
+		s.rejected[sessionID] = crdt.NormalizeSpans(append(s.rejected[sessionID], idsOf(p)))
+	}
 	return c, err
+}
+
+func (s *ServerSession) decide(p *crdt.Patch, policy Policy, persist Persist) (Commit, error) {
+	if dependsOn(p, s.rejected[p.ID.SessionID]) {
+		return Commit{}, fmt.Errorf("%w: builds on a rejected patch", ErrRejected)
+	}
+	if err := CheckDependencies(s.doc.Model(), p); err != nil {
+		return Commit{}, err
+	}
+	return s.commit(p, policy, persist)
 }
 
 // Edit commits a change made by the server itself, on top of the current state.

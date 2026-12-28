@@ -21,7 +21,13 @@ import (
 //
 // "detached" is an extension to the specification and absent if empty. It holds
 // the nodes that cannot be reached from the root: created but not linked yet, or
-// replaced. Patches that are still under way may refer to them.
+// replaced. Patches that are still under way may refer to them, and nobody knows
+// when the last one has arrived. Snapshots therefore grow with every value that
+// was ever written.
+//
+// WARNING: whoever can read a snapshot can also read replaced and deleted values.
+// Only elements that were deleted from a str or bin node are really gone. To get
+// rid of old values for good, create a new document from the view.
 
 // EncodeModelVerbose encodes a Model into a verbose structural JSON map.
 func EncodeModelVerbose(m *Model) (map[string]any, error) {
@@ -372,6 +378,10 @@ func decodeChildVerbose(parent ID, raw any, index *Index) (ID, error) {
 		if id, err = decodeVerboseID(raw); err != nil {
 			return ZeroID, err
 		}
+	}
+	// The virtual con 0.0 stands for undefined and is never in the index.
+	if id.IsZero() && !index.Has(id) {
+		return id, nil
 	}
 	// This is always the case, and rules out cycles.
 	if !id.GreaterThan(parent) {

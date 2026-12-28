@@ -115,9 +115,11 @@ func (c *ClientSession) settle(id crdt.ID) {
 // the view has to be read again. Independent edits are kept.
 func (c *ClientSession) Reject(id crdt.ID) ([]*crdt.Patch, error) {
 	var lost, kept []*crdt.Patch
+	var lostIDs []crdt.IDSpan
 	for _, p := range c.pending {
-		if p.ID == id || dependsOn(p, lost) {
+		if p.ID == id || dependsOn(p, lostIDs) {
 			lost = append(lost, p)
+			lostIDs = crdt.NormalizeSpans(append(lostIDs, idsOf(p)))
 		} else {
 			kept = append(kept, p)
 		}
