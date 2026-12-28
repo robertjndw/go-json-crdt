@@ -391,7 +391,13 @@ type character struct {
 }
 
 func characters(n *crdt.StrNode) []character {
-	var out []character
+	units := 0
+	for _, c := range n.Chunks {
+		if !c.IsDeleted {
+			units += c.Span
+		}
+	}
+	out := make([]character, 0, units)
 	for _, c := range n.Chunks {
 		if c.IsDeleted {
 			continue
