@@ -1,7 +1,9 @@
 package crdt
 
 import (
+	"math"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -222,4 +224,43 @@ func sampleCodecPatch() *Patch {
 	patch := NewPatch(start, ops)
 	patch.Meta = map[string]interface{}{"source": "test"}
 	return patch
+}
+
+func TestJSONCodecsKeepLargeIntegers(t *testing.T) {
+	values := []any{
+		int64(1<<53 + 1), int64(-1<<53 - 1), int64(math.MinInt64), uint64(math.MaxUint64), // exact
+		float64(1<<53 - 1), -5.0, 0.5, 1e300, // as before
+	}
+	value := append(slices.Clone(values), map[string]any{"nested": values})
+	doc := NewDocument(MinSessionID)
+	patch, err := doc.SetRoot(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, roundTrip := range map[string]func() (*Patch, error){
+		"compact": func() (*Patch, error) { return UnmarshalPatchCompact(mustBytes(MarshalPatchCompact(patch))) },
+		"verbose": func() (*Patch, error) { return UnmarshalPatchVerbose(mustBytes(MarshalPatchVerbose(patch))) },
+		"zlib":    func() (*Patch, error) { return DecodePatchBinary(mustBytes(EncodePatchBinary(patch))) },
+	} {
+		p, err := roundTrip()
+		if err != nil || !reflect.DeepEqual(p.Ops[0].Value, any(value)) {
+			t.Errorf("%s: got %v, %v", name, p, err)
+		}
+	}
+	m, err := UnmarshalModelVerbose(mustBytes(MarshalModelVerbose(doc.Model())), MinSessionID)
+	if err != nil || !reflect.DeepEqual(m.View(), any(value)) {
+		t.Errorf("model: got %v, %v", m, err)
+	}
+	for _, invalid := range []string{`[[[65536,1]],[0,1e999]]`, `[[[65536,1]],[0,1]]]`, `[[[65536,1]],[0,1]] []`} {
+		if _, err := UnmarshalPatchCompact([]byte(invalid)); err == nil {
+			t.Errorf("accepted %s", invalid)
+		}
+	}
+}
+
+func mustBytes(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

@@ -23,6 +23,9 @@ import (
 // longer exist are created again under new IDs, because a reference to an older
 // node would lose against the current one.
 //
+// A node that was used in several places and has to be created again becomes a
+// separate copy in each of them.
+//
 // The one thing that cannot be undone is the growth of a vec: elements beyond the
 // target's length become undefined.
 func Restore(target *crdt.Model) func(tx *crdt.Tx) error {
@@ -122,16 +125,19 @@ func (r *restorer) reconcile(nowID, wantID crdt.ID, nowMissing, wantMissing any)
 	case *crdt.StrNode:
 		a, b := characters(now), characters(want.(*crdt.StrNode))
 		matches := align(len(a), len(b),
-			func(i int) crdt.ID { return a[i].ids[0] }, func(j int) crdt.ID { return b[j].ids[0] },
+			func(i int) crdt.ID { return a[i].first }, func(j int) crdt.ID { return b[j].first },
 			func(i, j int) bool { return a[i].r == b[j].r })
 		splices(matches, len(a), len(b), func(i, iEnd, j, jEnd int) {
 			ref := nowID
 			if i > 0 {
-				ref = a[i-1].ids[len(a[i-1].ids)-1]
+				ref = a[i-1].last
 			}
 			var gone []crdt.ID
 			for _, c := range a[i:iEnd] {
-				gone = append(gone, c.ids...)
+				gone = append(gone, c.first)
+				if c.last != c.first {
+					gone = append(gone, c.last)
+				}
 			}
 			r.del(nowID, gone)
 			text := make([]rune, 0, jEnd-j)
@@ -380,8 +386,8 @@ func before(node crdt.ID, ids []crdt.ID, index int) crdt.ID {
 
 // character is a visible character and the IDs of its one or two code units.
 type character struct {
-	r   rune
-	ids []crdt.ID
+	r           rune
+	first, last crdt.ID
 }
 
 func characters(n *crdt.StrNode) []character {
@@ -398,19 +404,20 @@ func characters(n *crdt.StrNode) []character {
 				r, size = 0xD000|rune(c.Data[i+1]&0x3F)<<6|rune(c.Data[i+2]&0x3F), 3
 			}
 			i += size
-			ids := []crdt.ID{c.ID.Tick(uint64(unit))}
+			first := c.ID.Tick(uint64(unit))
+			unit++
 			if utf16.RuneLen(r) == 2 {
-				ids = append(ids, c.ID.Tick(uint64(unit+1)))
+				unit++
 			}
-			unit += len(ids)
+			char := character{r, first, c.ID.Tick(uint64(unit - 1))}
 			if len(out) > 0 {
 				last := &out[len(out)-1]
 				if whole := utf16.DecodeRune(last.r, r); whole != utf8.RuneError {
-					last.r, last.ids = whole, append(last.ids, ids...)
+					last.r, last.last = whole, char.last
 					continue
 				}
 			}
-			out = append(out, character{r, ids})
+			out = append(out, char)
 		}
 	}
 	for i := range out {

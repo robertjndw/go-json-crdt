@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 )
 
 const (
@@ -110,7 +112,7 @@ func MarshalPatchCompact(patch *Patch) ([]byte, error) {
 // UnmarshalPatchCompact deserializes JSON compact patch bytes into a Patch.
 func UnmarshalPatchCompact(data []byte) (*Patch, error) {
 	var compact []any
-	if err := json.Unmarshal(data, &compact); err != nil {
+	if err := unmarshalJSON(data, &compact); err != nil {
 		return nil, err
 	}
 	return DecodePatchCompact(compact)
@@ -283,7 +285,7 @@ func MarshalPatchVerbose(patch *Patch) ([]byte, error) {
 // UnmarshalPatchVerbose deserializes verbose JSON bytes into a Patch.
 func UnmarshalPatchVerbose(data []byte) (*Patch, error) {
 	var verbose map[string]any
-	if err := json.Unmarshal(data, &verbose); err != nil {
+	if err := unmarshalJSON(data, &verbose); err != nil {
 		return nil, err
 	}
 	return DecodePatchVerbose(verbose)
@@ -900,18 +902,12 @@ func encodeCompactTimestamp(baseSID uint64, id ID) any {
 
 func decodeCompactTimestamp(baseSID uint64, value any) (ID, error) {
 	switch v := value.(type) {
-	case float64:
+	case float64, int, int64, uint64:
 		seq, err := asUint64(v)
 		if err != nil {
 			return ZeroID, err
 		}
 		return NewID(baseSID, seq), nil
-	case int:
-		return NewID(baseSID, uint64(v)), nil
-	case int64:
-		return NewID(baseSID, uint64(v)), nil
-	case uint64:
-		return NewID(baseSID, v), nil
 	case []any:
 		if len(v) != 2 {
 			return ZeroID, fmt.Errorf("invalid timestamp tuple")
@@ -959,6 +955,49 @@ func decodeCompactConValue(value any) any {
 	return decoded
 }
 
+// unmarshalJSON is json.Unmarshal, but keeps integers exact that a float64 cannot
+// represent: they become an int64 or uint64. All other numbers are float64.
+func unmarshalJSON[T []any | map[string]any](data []byte, out *T) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected data after the JSON value")
+	}
+	_, err := convertNumbers(any(*out))
+	return err
+}
+
+// convertNumbers replaces every json.Number in a value, in place if possible.
+func convertNumbers(v any) (_ any, err error) {
+	switch v := v.(type) {
+	case json.Number:
+		const exact = 1 << 53
+		if n, err := strconv.ParseInt(string(v), 10, 64); err == nil && (n >= exact || n <= -exact) {
+			return n, nil
+		}
+		if n, err := strconv.ParseUint(string(v), 10, 64); err == nil && n >= exact {
+			return n, nil
+		}
+		return v.Float64()
+	case []any:
+		for i := range v {
+			if v[i], err = convertNumbers(v[i]); err != nil {
+				return nil, err
+			}
+		}
+	case map[string]any:
+		for key := range v {
+			if v[key], err = convertNumbers(v[key]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return v, nil
+}
+
 func asInt(v any) (int, error) {
 	switch x := v.(type) {
 	case int:
@@ -966,6 +1005,9 @@ func asInt(v any) (int, error) {
 	case int64:
 		return int(x), nil
 	case uint64:
+		if x > math.MaxInt {
+			return 0, fmt.Errorf("%d is out of range", x)
+		}
 		return int(x), nil
 	case float64:
 		return int(x), nil
