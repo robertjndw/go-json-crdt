@@ -721,3 +721,122 @@ func TestTooManyCopies(t *testing.T) {
 		t.Errorf("large value: got %v", err)
 	}
 }
+
+// The running total has to be exact: if it was too low, the limit could be passed,
+// and if it was too high, valid patches would be refused for good.
+func TestCopiesAreCountedExactly(t *testing.T) {
+	shared := 0
+	for seed := range int64(1500) {
+		rng := rand.New(rand.NewSource(seed))
+		doc := crdt.NewDocument(crdt.MinSessionID)
+		peer := crdt.NewDocument(crdt.MinSessionID + 1)
+		index := NewPathIndex(doc.Model())
+		var nodes []crdt.ID
+		for step := range 60 {
+			author := []*crdt.Document{doc, peer}[rng.Intn(2)]
+			p := must(author.BuildPatch(func(tx *crdt.Tx) error {
+				if step == 0 || rng.Intn(3) == 0 {
+					nodes = append(nodes, []func() crdt.ID{tx.Obj, tx.Arr, tx.Str, tx.Val, tx.Vec, tx.Bin,
+						func() crdt.ID { return tx.Con("constant") }}[rng.Intn(7)]())
+				}
+				for range 1 + rng.Intn(3) {
+					i := rng.Intn(len(nodes))
+					id, child := nodes[i], nodes[i+rng.Intn(len(nodes)-i)] // mostly younger
+					if rng.Intn(6) == 0 {
+						tx.SetVal(crdt.ZeroID, child)
+					}
+					switch n := author.Model().Index.Get(id).(type) {
+					case *crdt.ObjNode:
+						tx.SetObj(id, []crdt.ObjEntry{{Key: fmt.Sprint(rng.Intn(4)), Value: child}})
+					case *crdt.VecNode:
+						tx.SetVec(id, []crdt.VecEntry{{Index: rng.Intn(4), Value: child}})
+					case *crdt.ValNode:
+						tx.SetVal(id, child)
+					case *crdt.StrNode:
+						if n.Len() > 0 && rng.Intn(2) == 0 {
+							return tx.StrDeleteRange(id, 0, 1)
+						}
+						tx.InsStr(id, id, "äb")
+					case *crdt.BinNode:
+						tx.InsBin(id, id, []byte{1, 2, 3})
+					case *crdt.ArrNode:
+						var live []crdt.ID
+						for _, c := range n.Chunks {
+							for i := range c.Data {
+								live = append(live, c.ID.Tick(uint64(i)))
+							}
+						}
+						switch elem := rng.Intn(len(live) + 1); {
+						case elem == len(live):
+							tx.InsArr(id, id, []crdt.ID{child, child})
+						case rng.Intn(2) == 0:
+							tx.UpdArr(id, live[elem], child)
+						default:
+							tx.Del(id, []crdt.IDSpan{{ID: live[elem], Length: 1 + rng.Intn(3)}})
+						}
+					}
+				}
+				return nil
+			}))
+			if p == nil {
+				continue
+			}
+			if _, err := index.InspectPatch(p); err != nil {
+				break // too many paths
+			}
+			must(index.Apply(p))
+			if author == peer || rng.Intn(4) > 0 { // the peer does not know everything
+				peer.ApplyPatch(p)
+			}
+			if !index.counted {
+				continue
+			}
+			if want := must(index.countCopies()); index.copies != want {
+				t.Fatalf("seed %d, step %d: counted %d bytes, want %d", seed, step, index.copies, want)
+			} else if want > 0 {
+				shared++
+			}
+		}
+	}
+	if shared < 3000 {
+		t.Errorf("only %d steps with shared nodes; the test lost its bite", shared)
+	}
+}
+
+// Typing into a shared text must not take longer in a large document.
+func BenchmarkKeystrokeInSharedText(b *testing.B) {
+	for _, size := range []int{10, 300} { // 100 and 90,000 values
+		b.Run(fmt.Sprint(size*size), func(b *testing.B) {
+			doc := crdt.NewDocument(crdt.MinSessionID)
+			var str crdt.ID
+			must(doc.Transaction(func(tx *crdt.Tx) error {
+				root := tx.Obj()
+				tx.SetVal(crdt.ZeroID, root)
+				for i := range size {
+					section := tx.Obj()
+					tx.SetObj(root, []crdt.ObjEntry{{Key: fmt.Sprint(i), Value: section}})
+					for j := range size {
+						tx.SetObj(section, []crdt.ObjEntry{{Key: fmt.Sprint(j), Value: tx.Con(j)}})
+					}
+				}
+				both := tx.Obj()
+				str = tx.Str()
+				tx.SetObj(root, []crdt.ObjEntry{{Key: "both", Value: both}})
+				tx.SetObj(both, []crdt.ObjEntry{{Key: "a", Value: str}, {Key: "b", Value: str}})
+				return nil
+			}))
+			index := NewPathIndex(doc.Model())
+			b.ResetTimer()
+			for i := range b.N {
+				p := must(doc.BuildPatch(func(tx *crdt.Tx) error {
+					if i%2 == 0 {
+						return tx.StrInsertAt(str, 0, "x")
+					}
+					return tx.StrDeleteRange(str, 0, 1)
+				}))
+				must(index.InspectPatch(p))
+				must(index.Apply(p))
+			}
+		})
+	}
+}

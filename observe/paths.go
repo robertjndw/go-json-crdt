@@ -105,9 +105,26 @@ func (p Path) with(segs ...PathSegment) Path {
 // It remembers which nodes have ever referred to a node and consults the model
 // to see which of them still do. Memory use is therefore proportional to the
 // number of references ever made, like that of the model itself.
+//
+// It is not safe for concurrent use. This includes InspectPatch.
 type PathIndex struct {
 	model   *crdt.Model
 	parents map[crdt.ID][]crdt.ID
+
+	// How many bytes the view takes up because nodes are shared, see countCopies.
+	// This is only known once a patch has made it matter, and as long as each patch
+	// goes through InspectPatch before it is applied. Reading the whole document
+	// again for every change of a shared node would let clients block a server.
+	copies    int64
+	counted   bool
+	inspected inspection
+}
+
+// inspection is what InspectPatch leaves for Update.
+type inspection struct {
+	patch  *crdt.Patch
+	nodes  map[crdt.ID]bool // all whose content or number of paths can change
+	copies int64            // of these nodes, before the patch
 }
 
 // NewPathIndex indexes the current content of a model.
@@ -155,6 +172,10 @@ func (x *PathIndex) Update(p *crdt.Patch) {
 		op := &p.Ops[i]
 		eachLink(op, func(child crdt.ID, _ ...PathSegment) { x.link(child, op.Node) })
 	}
+	if x.counted = x.counted && x.inspected.patch == p; x.counted {
+		x.copies += x.copiesOf(x.inspected.nodes, x.pathCounter()) - x.inspected.copies
+	}
+	x.inspected = inspection{}
 }
 
 func (x *PathIndex) link(child, parent crdt.ID) {
@@ -225,26 +246,26 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 			links[op.Node] = append(links[op.Node], child)
 		})
 	}
-	shared, err := x.checkComplexity(links)
+	count := x.pathCounter()
+	nodes, copies, err := x.checkComplexity(links, added, count)
 	if err != nil {
 		return nil, err
 	}
-	for id := range added {
-		if shared {
-			break
+	if copies > 0 {
+		if !x.counted {
+			if x.copies, err = x.countCopies(); err != nil {
+				return nil, err
+			}
+			x.counted = true
 		}
-		paths, err := r.paths(id)
-		if err != nil {
-			return nil, err
+		if x.copies+copies > maxCopies {
+			return nil, ErrTooComplex
 		}
-		shared = len(paths) > 1
 	}
-	// ponytail: reads the whole document for each patch that touches shared nodes;
-	// keep a running total if they turn out to be common.
-	if shared {
-		if err := x.checkCopies(links, added); err != nil {
-			return nil, err
-		}
+	x.inspected = inspection{}
+	if x.counted {
+		nodes = x.withRemoved(nodes, p)
+		x.inspected = inspection{p, nodes, x.copiesOf(nodes, count)}
 	}
 
 	var out []Path
@@ -322,24 +343,29 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 // matters for nodes created earlier: as long as they were not linked, nobody
 // could tell where they would end up.
 //
-// shared is false if none of these nodes can have more than one path.
-func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) (shared bool, err error) {
+// existing returns the number of paths to a node that there are already.
+// Otherwise the limit could be passed by adding a few paths at a time.
+//
+// nodes are those that get more paths or, as described by added, more content.
+// copies is by how many bytes this makes the view larger because of shared nodes,
+// at most: what the patch replaces is not subtracted.
+func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID, added map[crdt.ID]int64, existing func(crdt.ID) int) (nodes map[crdt.ID]bool, copies int64, err error) {
 	before := x.resolver()
-	ways, depth := make(map[crdt.ID]int), make(map[crdt.ID]int)
-	reachable := make(map[crdt.ID]bool)
+	ways, depth := make(map[crdt.ID]int), make(map[crdt.ID]int) // ways are the added paths
+	nodes = make(map[crdt.ID]bool)
 	var stack []crdt.ID
 	visit := func(child crdt.ID, w, d int) {
 		ways[child] = min(ways[child]+w, maxPaths+1)
 		depth[child] = max(depth[child], d)
-		if !reachable[child] {
-			reachable[child] = true
+		if !nodes[child] {
+			nodes[child] = true
 			stack = append(stack, child)
 		}
 	}
 	for parent, children := range links {
 		paths, err := before.paths(parent)
 		if err != nil {
-			return false, err
+			return nil, 0, err
 		}
 		for _, child := range children {
 			if len(paths) > 0 {
@@ -355,56 +381,134 @@ func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) (shared bool, e
 
 	// A node always has a greater ID than its parents, so by the time a node is
 	// its turn, all ways that lead there are known.
-	order := make([]crdt.ID, 0, len(reachable))
-	for id := range reachable {
+	order := make([]crdt.ID, 0, len(nodes))
+	for id := range nodes {
 		order = append(order, id)
 	}
 	slices.SortFunc(order, crdt.ID.Compare)
 	for _, id := range order {
-		if ways[id] > maxPaths || depth[id] > maxDepth {
-			return false, ErrTooComplex
+		had := existing(id)
+		n := had + ways[id]
+		if n > maxPaths || depth[id] > maxDepth {
+			return nil, 0, ErrTooComplex
 		}
-		shared = shared || ways[id] > 1 || len(x.parents[id]) > 0
+		if n > 1 {
+			size := nodeSize(x.model.Index.Get(id))
+			copies += int64(n-1)*(size+added[id]) - int64(max(had-1, 0))*size
+		}
 		x.eachChild(id, links, func(child crdt.ID) { visit(child, ways[id], depth[id]+1) })
 	}
-	return shared, nil
+	for id, size := range added {
+		if !nodes[id] {
+			nodes[id] = true
+			copies += int64(max(existing(id)-1, 0)) * size
+		}
+	}
+	return nodes, copies, nil
 }
 
-// checkCopies returns ErrTooComplex if shared nodes would make the view too large.
-// links and added describe a patch that is not applied yet.
-//
-// This looks at the whole document, not only at what the patch changes. Otherwise
-// many small patches could add up to any size.
-func (x *PathIndex) checkCopies(links map[crdt.ID][]crdt.ID, added map[crdt.ID]int64) error {
-	eachChild := func(id crdt.ID, fn func(child crdt.ID)) {
-		if id.IsZero() && !x.model.Root.Value.IsZero() {
-			fn(x.model.Root.Value)
+// countCopies returns how many bytes the view takes up because nodes are used in
+// several places. It reads the whole document.
+func (x *PathIndex) countCopies() (int64, error) {
+	// As if the root was only linked now.
+	links := map[crdt.ID][]crdt.ID{crdt.ZeroID: {x.model.Root.Value}}
+	_, copies, err := x.checkComplexity(links, nil, func(crdt.ID) int { return 0 })
+	return copies, err
+}
+
+// copiesOf is countCopies for some of the nodes.
+func (x *PathIndex) copiesOf(nodes map[crdt.ID]bool, count func(crdt.ID) int) (copies int64) {
+	for id := range nodes {
+		if n := count(id); n > 1 {
+			copies += int64(n-1) * nodeSize(x.model.Index.Get(id))
 		}
-		x.eachChild(id, links, fn)
 	}
-	paths := map[crdt.ID]int64{crdt.ZeroID: 1}
-	order := []crdt.ID{crdt.ZeroID}
-	for i := 0; i < len(order); i++ {
-		eachChild(order[i], func(child crdt.ID) {
-			if _, ok := paths[child]; !ok {
-				paths[child] = 0
-				order = append(order, child)
+	return copies
+}
+
+// withRemoved adds the nodes that lose content or paths if the patch is applied.
+func (x *PathIndex) withRemoved(nodes map[crdt.ID]bool, p *crdt.Patch) map[crdt.ID]bool {
+	seen := make(map[crdt.ID]bool)
+	var unlink func(id crdt.ID)
+	unlink = func(id crdt.ID) {
+		if !seen[id] {
+			seen[id], nodes[id] = true, true
+			x.eachChild(id, nil, unlink)
+		}
+	}
+	for i := range p.Ops {
+		op := &p.Ops[i]
+		if op.Op == crdt.OpInsVal && op.Node.IsZero() {
+			unlink(x.model.Root.Value)
+			continue
+		}
+		if op.Op == crdt.OpDel {
+			nodes[op.Node] = true
+		}
+		switch n := x.model.Index.Get(op.Node).(type) {
+		case *crdt.ValNode:
+			unlink(n.Value)
+		case *crdt.ObjNode:
+			for _, e := range op.ObjEntries {
+				unlink(n.Map[e.Key])
 			}
-		})
-	}
-	slices.SortFunc(order, crdt.ID.Compare) // parents first, see checkComplexity
-	var copies int64
-	for _, id := range order {
-		n := paths[id]
-		if n > 1 {
-			// Neither factor can get large enough for an overflow.
-			if copies += (n - 1) * (nodeSize(x.model.Index.Get(id)) + added[id]); copies > maxCopies {
-				return ErrTooComplex
+		case *crdt.VecNode:
+			for _, e := range op.VecEntries {
+				unlink(n.Map[e.Index])
+			}
+		case *crdt.ArrNode:
+			if op.Op == crdt.OpUpdArr {
+				_, child := x.element(op.Node, op.Ref)
+				unlink(child)
+			}
+			for _, s := range op.Spans {
+				for _, c := range n.Chunks {
+					if c.IsDeleted || c.ID.SessionID != s.ID.SessionID {
+						continue
+					}
+					from, to := max(c.ID.Seq, s.ID.Seq), min(c.ID.Seq+uint64(c.Span), s.ID.Seq+uint64(max(s.Length, 0)))
+					for ; from < to; from++ {
+						unlink(c.Data[from-c.ID.Seq])
+					}
+				}
 			}
 		}
-		eachChild(id, func(child crdt.ID) { paths[child] = min(paths[child]+n, 1<<24) })
 	}
-	return nil
+	return nodes
+}
+
+// pathCounter returns a function that counts the paths to a node, up to a little
+// more than maxPaths. It reads every node only once, unlike resolver.
+func (x *PathIndex) pathCounter() func(crdt.ID) int {
+	references := make(map[crdt.ID]map[crdt.ID]int) // parent -> child -> how often
+	counts := map[crdt.ID]int{crdt.ZeroID: 1}
+	var count func(id crdt.ID) int
+	count = func(id crdt.ID) int {
+		if n, ok := counts[id]; ok {
+			return n
+		}
+		counts[id] = 0 // references cannot form cycles, but do not rely on it
+		n := 0
+		for _, parent := range x.parents[id] {
+			above := count(parent)
+			if above == 0 {
+				continue
+			}
+			children := references[parent]
+			if children == nil {
+				children = make(map[crdt.ID]int)
+				references[parent] = children
+				if parent.IsZero() {
+					children[x.model.Root.Value]++
+				}
+				x.eachChild(parent, nil, func(child crdt.ID) { children[child]++ })
+			}
+			n = min(n+above*min(children[id], maxPaths+1), maxPaths+1)
+		}
+		counts[id] = n
+		return n
+	}
+	return count
 }
 
 // Rough numbers of bytes in a view.
