@@ -23,6 +23,9 @@ type Tx struct {
 // BuildPatch runs fn and returns the resulting patch without applying it.
 // If fn returns an error, or adds no operations, the patch is nil. The document,
 // including its clock, is never changed.
+//
+// Apply the patch, or throw it away, before making the next local edit: until
+// then, that edit would get the same IDs, and one of the two would be lost.
 func (d *Document) BuildPatch(fn func(tx *Tx) error) (*Patch, error) {
 	clock, tick := *d.model.Clock, d.model.Tick
 	tx := &Tx{
@@ -171,7 +174,8 @@ func (tx *Tx) binReplace(binID ID, offset, length int, data []byte) error {
 	return nil
 }
 
-// ArrInsertAt inserts nodes as array elements at an index.
+// ArrInsertAt inserts nodes as array elements at an index. It returns
+// ErrNodeTooOld for nodes that were created before the array.
 func (tx *Tx) ArrInsertAt(arrID ID, index int, nodeIDs []ID) error {
 	if len(nodeIDs) == 0 {
 		return ErrEmptyInput
@@ -192,6 +196,11 @@ func (tx *Tx) arrReplace(arrID ID, index, length int, nodeIDs []ID) error {
 	ref, spans, err := rgaResolveRange(arrID, n.Chunks, index, length)
 	if err != nil {
 		return err
+	}
+	for _, id := range nodeIDs {
+		if !id.GreaterThan(arrID) {
+			return fmt.Errorf("node %v: %w", id, ErrNodeTooOld)
+		}
 	}
 	if len(spans) > 0 {
 		tx.Del(arrID, spans)

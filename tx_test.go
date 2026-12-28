@@ -269,3 +269,52 @@ func BenchmarkScatteredEdits(b *testing.B) {
 		b.ReportMetric(float64(len(n.Chunks)), "chunks")
 	}
 }
+
+// Callers may use their slices again, before and after the patch is applied.
+func TestPatchesDoNotShareMemoryWithCallers(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	binID, _, _ := doc.SetRootBin()
+	buf := make([]byte, 2)
+	mustPatch(doc.Transaction(func(tx *Tx) error {
+		for i, s := range []string{"ab", "cd", "ef"} {
+			copy(buf, s)
+			if err := tx.BinInsertAt(binID, 2*i, buf); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	if got := string(doc.View().([]byte)); got != "abcdef" {
+		t.Errorf("got %q", got)
+	}
+
+	arrID, _, _ := doc.SetRootArr()
+	a, _, _ := doc.CreateCon("a")
+	ids, spans := []ID{a}, []IDSpan{{ID: a, Length: 1}}
+	entries, items := []ObjEntry{{Key: "a", Value: a}}, []VecEntry{{Index: 1, Value: a}}
+	insert := mustPatch(doc.ArrInsert(arrID, arrID, ids))
+	b := NewPatchBuilder(doc.Model().Clock)
+	b.InsArr(arrID, arrID, ids)
+	b.Del(arrID, spans)
+	b.SetObj(arrID, entries)
+	b.SetVec(arrID, items)
+	p := b.Flush()
+	want := p.Clone()
+	ids[0], spans[0].Length, entries[0].Key, items[0].Index = ZeroID, 9, "b", 2
+	if insert.Ops[0].ArrData[0] != a || !reflect.DeepEqual(p, want) {
+		t.Errorf("patches changed: %v, %v", insert, p)
+	}
+}
+
+func TestArrInsertAtRefusesOlderNodes(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	_, err := doc.Transaction(func(tx *Tx) error {
+		older := tx.Con("x")
+		arr := tx.Arr()
+		tx.SetVal(ZeroID, arr)
+		return tx.ArrInsertAt(arr, 0, []ID{older})
+	})
+	if !errors.Is(err, ErrNodeTooOld) || !IsUndefined(doc.View()) {
+		t.Errorf("got %v, view %v", err, doc.View())
+	}
+}

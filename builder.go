@@ -1,10 +1,14 @@
 package crdt
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // PatchBuilder provides an ergonomic API for constructing JSON CRDT patches.
 // It wraps a Clock and accumulates operations, automatically assigning IDs
-// and advancing the clock as operations are added.
+// and advancing the clock as operations are added. Slices passed to it are copied
+// and can be used again.
 //
 // Usage:
 //
@@ -109,13 +113,13 @@ func (b *PatchBuilder) SetVal(node ID, value ID) {
 // SetObj inserts or updates key-value pairs in an obj node.
 func (b *PatchBuilder) SetObj(node ID, entries []ObjEntry) {
 	id := b.nextID(1)
-	b.ops = append(b.ops, Operation{Op: OpInsObj, ID: id, Node: node, ObjEntries: entries})
+	b.ops = append(b.ops, Operation{Op: OpInsObj, ID: id, Node: node, ObjEntries: slices.Clone(entries)})
 }
 
 // SetVec inserts or updates index-value pairs in a vec node.
 func (b *PatchBuilder) SetVec(node ID, entries []VecEntry) {
 	id := b.nextID(1)
-	b.ops = append(b.ops, Operation{Op: OpInsVec, ID: id, Node: node, VecEntries: entries})
+	b.ops = append(b.ops, Operation{Op: OpInsVec, ID: id, Node: node, VecEntries: slices.Clone(entries)})
 }
 
 // InsStr inserts text into a str node after the given reference.
@@ -141,7 +145,7 @@ func (b *PatchBuilder) InsBin(node ID, ref ID, data []byte) ID {
 		return ref
 	}
 	id := b.nextID(span)
-	b.ops = append(b.ops, Operation{Op: OpInsBin, ID: id, Node: node, Ref: ref, BinData: data})
+	b.ops = append(b.ops, Operation{Op: OpInsBin, ID: id, Node: node, Ref: ref, BinData: slices.Clone(data)})
 	return id
 }
 
@@ -154,7 +158,7 @@ func (b *PatchBuilder) InsArr(node ID, ref ID, data []ID) ID {
 		return ref
 	}
 	id := b.nextID(span)
-	b.ops = append(b.ops, Operation{Op: OpInsArr, ID: id, Node: node, Ref: ref, ArrData: data})
+	b.ops = append(b.ops, Operation{Op: OpInsArr, ID: id, Node: node, Ref: ref, ArrData: slices.Clone(data)})
 	return id
 }
 
@@ -167,7 +171,7 @@ func (b *PatchBuilder) UpdArr(node ID, ref ID, value ID) {
 // Del deletes elements from an RGA node (str, bin, or arr).
 func (b *PatchBuilder) Del(node ID, spans []IDSpan) {
 	id := b.nextID(1)
-	b.ops = append(b.ops, Operation{Op: OpDel, ID: id, Node: node, Spans: spans})
+	b.ops = append(b.ops, Operation{Op: OpDel, ID: id, Node: node, Spans: slices.Clone(spans)})
 }
 
 // Nop advances the clock without performing any operation.
