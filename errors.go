@@ -11,6 +11,11 @@ var ErrNodeNotFound = errors.New("crdt: node not found")
 // ErrWrongNodeType is returned when a node exists but is not the expected type.
 var ErrWrongNodeType = errors.New("crdt: wrong node type")
 
+// ErrNodeTooOld is returned for a reference that would have no effect: a node can
+// only refer to nodes that were created after it, and a reference is only replaced
+// by one to a younger node.
+var ErrNodeTooOld = errors.New("crdt: node is too old to be referred to from here")
+
 // ErrEmptyInput is returned when an operation requires non-empty data but receives none.
 var ErrEmptyInput = errors.New("crdt: empty input")
 

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"sort"
+	"unicode/utf8"
 )
 
 // RGAChunk represents a block of consecutive elements in an RGA sorted list.
@@ -17,7 +18,8 @@ import (
 // content. The View method on each node type handles this automatically.
 //
 // Chunk boundaries carry no meaning: adjacent chunks whose IDs are contiguous
-// and whose IsDeleted flags match are merged after every edit.
+// and whose IsDeleted flags match are merged after every edit. Only live text is
+// kept in blocks, see startsTextBlock.
 //
 // In a str chunk, Data is UTF-8, except that when an edit separates the two
 // halves of a UTF-16 surrogate pair each half is kept as a 3-byte (WTF-8)
@@ -46,7 +48,7 @@ func (c *RGAChunk[T]) containsID(id ID) bool {
 // opID is the ID of the first inserted element, and data is the text to insert.
 func RGAInsertStr(n *StrNode, ref ID, opID ID, data string) {
 	data = toValidUTF8(data)
-	n.Chunks = rgaInsert(n.ID, n.Chunks, ref, &RGAChunk[string]{ID: opID, Data: data, Span: utf16Len(data)})
+	n.Chunks = rgaInsert(n.ID, n.Chunks, ref, textBlocks(&RGAChunk[string]{ID: opID, Data: data, Span: utf16Len(data)})...)
 }
 
 // RGAInsertBin inserts binary data into an RGA-Binary node.
@@ -59,11 +61,16 @@ func RGAInsertArr(n *ArrNode, ref ID, opID ID, data []ID) {
 	n.Chunks = rgaInsert(n.ID, n.Chunks, ref, &RGAChunk[[]ID]{ID: opID, Data: slices.Clone(data), Span: len(data)})
 }
 
-// rgaInsert runs the spec's rga.insert() routine for a whole block of elements
-// and returns the updated chunk list. The list is left untouched if the
-// elements are already present or if ref does not exist.
-func rgaInsert[T any](nodeID ID, chunks []*RGAChunk[T], ref ID, c *RGAChunk[T]) []*RGAChunk[T] {
-	if c.Span == 0 {
+// rgaInsert runs the spec's rga.insert() routine for a whole block of elements,
+// given as one or more contiguous chunks, and returns the updated chunk list. The
+// list is left untouched if the elements are already present or if ref does not
+// exist.
+func rgaInsert[T any](nodeID ID, chunks []*RGAChunk[T], ref ID, added ...*RGAChunk[T]) []*RGAChunk[T] {
+	id, span := added[0].ID, 0
+	for _, c := range added {
+		span += c.Span
+	}
+	if span == 0 {
 		return chunks
 	}
 
@@ -71,7 +78,7 @@ func rgaInsert[T any](nodeID ID, chunks []*RGAChunk[T], ref ID, c *RGAChunk[T]) 
 	// been split by later inserts, or merged into a larger chunk.
 	refAt := -1
 	for i, existing := range chunks {
-		if existing.overlaps(c.ID, c.Span) {
+		if existing.overlaps(id, span) {
 			return chunks
 		}
 		if refAt < 0 && existing.containsID(ref) {
@@ -91,15 +98,15 @@ func rgaInsert[T any](nodeID ID, chunks []*RGAChunk[T], ref ID, c *RGAChunk[T]) 
 
 	// Step 3: skip elements with greater IDs. IDs ascend within a chunk, so
 	// comparing the first one decides for the whole chunk.
-	for cursor < len(chunks) && chunks[cursor].ID.GreaterThan(c.ID) {
+	for cursor < len(chunks) && chunks[cursor].ID.GreaterThan(id) {
 		cursor++
 	}
 
 	// Step 5.
-	chunks = slices.Insert(chunks, cursor, c)
+	chunks = slices.Insert(chunks, cursor, added...)
 
 	// Right to left, so that earlier indices stay valid.
-	chunks = mergeChunkAt(chunks, cursor)
+	chunks = mergeChunkAt(chunks, cursor+len(added)-1)
 	chunks = mergeChunkAt(chunks, cursor-1)
 	if refAt >= 0 && refAt < cursor-1 {
 		chunks = mergeChunkAt(chunks, refAt) // undo the split if the cursor moved on
@@ -126,9 +133,70 @@ func splitChunkAt[T any](chunks []*RGAChunk[T], i int, offset int) []*RGAChunk[T
 	return slices.Insert(chunks, i+1, right)
 }
 
-// canMerge reports whether r directly continues l.
+// canMerge reports whether r directly continues l and belongs into the same chunk.
 func canMerge[T any](l, r *RGAChunk[T]) bool {
-	return l.IsDeleted == r.IsDeleted && l.ID.Tick(uint64(l.Span)) == r.ID
+	if l.IsDeleted != r.IsDeleted || l.ID.Tick(uint64(l.Span)) != r.ID {
+		return false
+	}
+	text, ok := any(l.Data).(string)
+	return !ok || l.IsDeleted || !startsTextBlock(r.ID.Seq, endsInLowSurrogate(text), startsWithLowSurrogate(any(r.Data).(string)))
+}
+
+// textBlockLen is the number of UTF-16 code units in a block of text. It is a
+// variable for tests only.
+var textBlockLen uint64 = 4096
+
+// startsTextBlock reports whether a chunk of live text ends before the code unit
+// with this sequence number. Strings are immutable, so typing at the end of a
+// chunk copies it, and chunks must not grow with the text.
+//
+// The answer depends on nothing but the code unit and the one before it. All
+// replicas therefore end up with the same chunks, in whatever order the patches
+// arrive. Blocks begin at multiples of textBlockLen, or one later if that would
+// separate a surrogate pair.
+func startsTextBlock(seq uint64, afterLow, isLow bool) bool {
+	switch seq % textBlockLen {
+	case 0:
+		return !isLow
+	case 1:
+		return afterLow
+	}
+	return false
+}
+
+func startsWithLowSurrogate(s string) bool { return surrogateAt(s) >= 0xDC00 }
+
+func endsInLowSurrogate(s string) bool {
+	if n := len(s); n >= 3 && startsWithLowSurrogate(s[n-3:]) {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return r >= 0x10000
+}
+
+// textBlocks cuts a chunk of text where blocks start.
+func textBlocks(c *RGAChunk[string]) []*RGAChunk[string] {
+	if c.IsDeleted {
+		return []*RGAChunk[string]{c}
+	}
+	var out []*RGAChunk[string]
+	start, span, afterLow := 0, 0, false
+	id := c.ID
+	for i := 0; i < len(c.Data); {
+		size, units := utf16Width(c.Data[i:])
+		isLow := startsWithLowSurrogate(c.Data[i:])
+		if i > start && startsTextBlock(id.Seq+uint64(span), afterLow, isLow) {
+			out = append(out, &RGAChunk[string]{ID: id, Data: c.Data[start:i], Span: span})
+			id, start, span = id.Tick(uint64(span)), i, 0
+		}
+		i += size
+		span += units
+		afterLow = isLow || units == 2
+	}
+	if start == 0 {
+		return []*RGAChunk[string]{c}
+	}
+	return append(out, &RGAChunk[string]{ID: id, Data: c.Data[start:], Span: span})
 }
 
 // mergeInto appends r's elements to l.

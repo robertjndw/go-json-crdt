@@ -2,6 +2,7 @@ package crdt
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"reflect"
@@ -449,7 +450,13 @@ func TestConvergenceRandom(t *testing.T) {
 		rng := rand.New(rand.NewSource(int64(seed)))
 		data := make([]byte, 50+rng.Intn(1500))
 		rng.Read(data)
-		t.Run(fmt.Sprint(seed), func(t *testing.T) { checkConvergence(t, data) })
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			if seed%2 == 1 { // cut texts into tiny blocks
+				defer func(old uint64) { textBlockLen = old }(textBlockLen)
+				textBlockLen = 4
+			}
+			checkConvergence(t, data)
+		})
 	}
 }
 
@@ -526,6 +533,27 @@ func TestTypingCoalescesChunks(t *testing.T) {
 	}
 }
 
+func TestLongTextIsKeptInBlocks(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	strID, _, _ := doc.SetRootStr()
+	mustPatch(doc.StrInsert(strID, strID, "x"+strings.Repeat("😀", 10_000))) // a pair across every boundary
+	last := NewID(MinSessionID, doc.Model().Clock.Seq-1)
+	want := doc.View().(string)
+	for range 5000 {
+		last = mustPatch(doc.StrInsert(strID, last, "y")).ID
+		want += "y"
+	}
+	n := doc.Model().Index.Get(strID).(*StrNode)
+	for _, c := range n.Chunks {
+		if c.Span > int(textBlockLen)+1 || !utf8.ValidString(c.Data) {
+			t.Errorf("chunk %v: span %d, valid %v", c.ID, c.Span, utf8.ValidString(c.Data))
+		}
+	}
+	if len(n.Chunks) > 8 || doc.View() != want {
+		t.Errorf("%d chunks, right text: %v", len(n.Chunks), doc.View() == want)
+	}
+}
+
 func TestSurrogatePairSplitAndRejoin(t *testing.T) {
 	const half = string(utf8.RuneError)
 	doc := NewDocument(MinSessionID)
@@ -573,6 +601,41 @@ func TestConcurrentArrUpdateConverges(t *testing.T) {
 	b.ApplyPatch(updA)
 	if !reflect.DeepEqual(a.View(), b.View()) || !reflect.DeepEqual(a.View(), []any{"B"}) {
 		t.Errorf("diverged: %v vs %v", a.View(), b.View())
+	}
+}
+
+// References that would be ignored, or could never be replaced again.
+func TestUselessReferencesAreErrors(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	old, _, _ := doc.CreateCon("old")
+	objID, _, _ := doc.CreateObj()
+	vecID, _, _ := doc.CreateVec()
+	arrID, _, _ := doc.SetRootArr()
+	first, _, _ := doc.CreateCon("first")
+	second, _, _ := doc.CreateCon("second")
+	elem := mustPatch(doc.ArrInsert(arrID, arrID, []ID{second})).ID
+	mustPatch(doc.ObjSetNode(objID, "a", second))
+	mustPatch(doc.VecSetNode(vecID, 0, second))
+	missing := NewID(MinSessionID, 1<<40)
+
+	for name, set := range map[string]func(ID) (*Patch, error){
+		"ArrUpdate":  func(id ID) (*Patch, error) { return doc.ArrUpdate(arrID, elem, id) },
+		"ObjSetNode": func(id ID) (*Patch, error) { return doc.ObjSetNode(objID, "a", id) },
+		"VecSetNode": func(id ID) (*Patch, error) { return doc.VecSetNode(vecID, 0, id) },
+	} {
+		for id, want := range map[ID]error{old: ErrNodeTooOld, first: ErrNodeTooOld, missing: ErrNodeNotFound, second: nil} {
+			if _, err := set(id); !errors.Is(err, want) {
+				t.Errorf("%s(%v): got %v, want %v", name, id, err, want)
+			}
+		}
+	}
+	for id, want := range map[ID]error{old: ErrNodeTooOld, missing: ErrNodeNotFound} {
+		if _, err := doc.ArrInsert(arrID, arrID, []ID{first, id}); !errors.Is(err, want) {
+			t.Errorf("ArrInsert(%v): got %v, want %v", id, err, want)
+		}
+	}
+	if got := doc.View(); !reflect.DeepEqual(got, []any{"second"}) {
+		t.Errorf("got %v", got)
 	}
 }
 
@@ -667,11 +730,31 @@ func BenchmarkModelApply(b *testing.B) {
 			}
 			objID := builder.Root(obj)
 			doc.ApplyPatch(builder.Flush())
-			patch := mustPatch(doc.ObjSet(objID, "0", "x"))
+			peer := doc.Fork(MinSessionID + 1)
+			patches := make([]*Patch, b.N) // a patch that was applied before is cheaper
+			for i := range patches {
+				patches[i] = mustPatch(peer.ObjSet(objID, "0", "x"))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for _, patch := range patches {
+				doc.ApplyPatch(patch)
+			}
+		})
+	}
+}
+
+// Typing at the end of a text must not copy all of it.
+func BenchmarkAppendToText(b *testing.B) {
+	for _, size := range []int{1000, 100_000, 1_000_000} {
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			doc := NewDocument(MinSessionID)
+			strID, _, _ := doc.SetRootStr()
+			ref := mustPatch(doc.StrInsert(strID, strID, strings.Repeat("x", size))).ID.Tick(uint64(size - 1))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				doc.ApplyPatch(patch)
+				ref = mustPatch(doc.StrInsert(strID, ref, "y")).ID
 			}
 		})
 	}

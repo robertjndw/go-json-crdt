@@ -221,7 +221,8 @@ func (b *PatchBuilder) Root(value any) ID {
 }
 
 // Flush returns the accumulated patch and resets the builder for the next batch.
-// Returns nil if no operations were accumulated.
+// Returns nil if no operations were accumulated, for example because all inserted
+// text was empty. Do not apply that: Model.Apply returns ErrNilPatch.
 func (b *PatchBuilder) Flush() *Patch {
 	if len(b.ops) == 0 {
 		return nil

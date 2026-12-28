@@ -520,7 +520,7 @@ func decodeStrNodeVerbose(id ID, data map[string]any, index *Index) (*StrNode, e
 				c.Data = s
 				c.Span = utf16Len(s)
 			}
-			node.Chunks = append(node.Chunks, c)
+			node.Chunks = append(node.Chunks, textBlocks(c)...)
 		}
 	}
 	index.Set(id, node)
