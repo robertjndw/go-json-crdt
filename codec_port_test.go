@@ -73,7 +73,7 @@ func TestCodecsKeepSpecialContent(t *testing.T) {
 		root := tx.Obj()
 		tx.SetVal(ZeroID, root)
 		for i, v := range []any{Undefined{}, nil, false, "", "ü😀", []byte{}, []byte{1, 255}, NewID(MinSessionID+5, 1<<52), 1.5, -3.0,
-			float64(1 << 60), map[string]any{"b": []any{nil, true}, "a": map[string]any{}}, []any{}} {
+			-1e300, 1e20, int64(1<<60 + 1), map[string]any{"b": []any{nil, true}, "a": map[string]any{}}, []any{}} {
 			tx.SetObj(root, []ObjEntry{{Key: fmt.Sprint(i), Value: tx.Con(v)}})
 		}
 		str, val = tx.Str(), tx.Val()

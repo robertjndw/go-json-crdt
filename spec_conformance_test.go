@@ -240,7 +240,7 @@ func TestCBOR(t *testing.T) {
 	if v, err := UnmarshalCBOR(unhex("f97e00")); err != nil || !math.IsNaN(v.(float64)) {
 		t.Errorf("NaN: got %v, %v", v, err)
 	}
-	for _, v := range []any{int64(math.MinInt64), int64(1<<53 + 1), int64(-1<<53 - 1)} {
+	for _, v := range []any{int64(math.MinInt64), int64(1<<53 + 1), int64(-1<<53 - 1), float64(1 << 60)} {
 		if got, err := UnmarshalCBOR(must(MarshalCBOR(v))); err != nil || got != v {
 			t.Errorf("%v: got %v, %v", v, got, err)
 		}
