@@ -45,7 +45,8 @@ type clockTable struct {
 }
 
 // newClockTable makes sure that no ID in the model is ahead of its clock. It fails
-// if there are nodes or elements of the system session, which cannot create any.
+// if there are nodes or elements of the system session, which cannot create any,
+// and if a clock is beyond what the decoders accept.
 func newClockTable(m *Model) (*clockTable, error) {
 	if m == nil {
 		return nil, ErrNilModel
@@ -111,6 +112,11 @@ func newClockTable(m *Model) (*clockTable, error) {
 	for _, sid := range sids {
 		t.clocks = append(t.clocks, NewID(sid, latest[sid]))
 		t.index[sid] = len(t.clocks)
+	}
+	for _, c := range t.clocks {
+		if c.SessionID > maxSafeInteger || c.Seq > maxSafeInteger {
+			return nil, ErrNotEncodable
+		}
 	}
 	return t, nil
 }
@@ -527,6 +533,7 @@ func (r *modelReader) node(parent ID, depth int) ID {
 			r.checkChunk(c.ID, c.Span)
 			return c
 		})
+		n.Chunks = inTextBlocks(n.Chunks)
 	case nodeBin:
 		n := NewBinNode(id)
 		r.m.Index.Set(id, n)

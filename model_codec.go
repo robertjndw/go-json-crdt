@@ -33,6 +33,9 @@ func EncodeModelVerbose(m *Model) (map[string]any, error) {
 	if m == nil {
 		return nil, ErrNilModel
 	}
+	if err := checkConstants(m, ErrNotEncodable); err != nil {
+		return nil, err
+	}
 	visited := make(map[ID]bool)
 	result := map[string]any{
 		"time": encodeModelClock(m),
@@ -107,6 +110,9 @@ func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 			}
 		}
 	}
+	if err := checkConstants(m, ErrInvalidEncoding); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -126,6 +132,38 @@ func UnmarshalModelVerbose(data []byte, sessionID uint64) (*Model, error) {
 		return nil, err
 	}
 	return DecodeModelVerbose(verbose, sessionID)
+}
+
+// checkConstants returns err if there is a constant that is nested more deeply than
+// the binary format allows. Reading it could overflow the stack.
+func checkConstants(m *Model, err error) error {
+	for _, node := range m.Index.nodes {
+		if n, ok := node.(*ConNode); ok && tooDeep(n.Value, 0) {
+			return err
+		}
+	}
+	return nil
+}
+
+func tooDeep(v any, depth int) bool {
+	if depth > maxCBORNesting {
+		return true
+	}
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			if tooDeep(item, depth+1) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if tooDeep(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func encodeModelClock(m *Model) []any {

@@ -2,6 +2,12 @@ package crdt
 
 // PatchCodec turns patches into bytes and back. Storage and transport can depend
 // on this interface instead of a particular format.
+//
+// Only SpecBinaryPatchCodec represents every constant. In the JSON formats, inside
+// of objects and arrays, binary data turns into a Base64 string and Undefined into
+// an empty object. NaN and infinite numbers cannot be encoded at all. A float64
+// beyond 2^53 without a fraction can come back as an integer with the same JSON
+// text. All of this applies to the codecs for models as well.
 type PatchCodec interface {
 	Encode(p *Patch) ([]byte, error)
 	Decode(data []byte) (*Patch, error)
@@ -18,8 +24,7 @@ type ModelCodec interface {
 	Decode(data []byte, sessionID uint64) (*Model, error)
 }
 
-// Codecs for patches. All of them can represent every patch, but only
-// SpecBinaryPatchCodec keeps binary data inside of constant objects and arrays.
+// Codecs for patches. See PatchCodec for the limits of the JSON formats.
 type (
 	// SpecBinaryPatchCodec is the binary format of the specification: the smallest
 	// and fastest one. See codec_binary.go for details.

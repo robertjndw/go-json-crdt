@@ -264,9 +264,9 @@ commit, err := server.Edit(history.Restore(old), policy, persist)
 | Codec | Format | Keystroke | Document with 50 KB of text |
 |-------|--------|----------:|----------------------------:|
 | `SpecBinaryPatchCodec`, `SpecBinaryModelCodec` | Binary format of the specification | 25 B | 89 KB |
-| `CompactJSONPatchCodec`, `SpecCompactModelCodec` | Compact JSON of the specification | 63 B | 160 KB |
+| `CompactJSONPatchCodec`, `SpecCompactModelCodec` | Compact JSON of the specification | 82 B | 160 KB |
 | `VerboseJSONPatchCodec`, `VerboseJSONModelCodec` | Readable JSON | 127 B | 276 KB |
-| `ZlibCompactPatchCodec` | Compressed compact JSON, not in the specification | 76 B | - |
+| `ZlibCompactPatchCodec` | Compressed compact JSON, not in the specification | 95 B | - |
 
 ```go
 var codec crdt.ModelCodec = crdt.SpecBinaryModelCodec{}
@@ -275,7 +275,7 @@ model, err := codec.Decode(snapshot, sessionID)
 old, err := history.Checkout(checkpoint, entries, rev, codec.Decode)
 ```
 
-The functions below are the building blocks of the JSON codecs.
+Only the binary format represents every constant, see the documentation of `PatchCodec` for what the others change. The functions below are the building blocks of the JSON codecs.
 
 ### Patch Codec API
 

@@ -61,6 +61,15 @@ func TestSpecPatchExample(t *testing.T) {
 	  [10, 460, [ ["foo", 456] ]],
 	  [9, [0, 0], 460]
 	]`
+	// This package always writes complete IDs, see EncodePatchCompact.
+	compactIDs := `[
+	  [ [123, 456] ],
+	  [4],
+	  [12, [123, 456], [123, 456], "bar"],
+	  [2],
+	  [10, [123, 460], [ ["foo", [123, 456]] ]],
+	  [9, [0, 0], [123, 460]]
+	]`
 	// The example in the specification reads
 	//
 	//	7b c8 03 f7 05 04 6c c8 07 c8 07 62 61 72 02 2a
@@ -73,18 +82,18 @@ func TestSpecPatchExample(t *testing.T) {
 		"4c 07 63 66 6f 6f 48 07 48 80 00 4c 07")
 
 	for _, tc := range []struct {
-		codec PatchCodec
-		want  string
+		codec     PatchCodec
+		spec, out string
 	}{
-		{VerboseJSONPatchCodec{}, verbose},
-		{CompactJSONPatchCodec{}, compact},
-		{SpecBinaryPatchCodec{}, string(binary)},
+		{VerboseJSONPatchCodec{}, verbose, verbose},
+		{CompactJSONPatchCodec{}, compact, compactIDs},
+		{SpecBinaryPatchCodec{}, string(binary), string(binary)},
 	} {
 		got, err := tc.codec.Encode(p)
-		if err != nil || string(got) != tc.want && !sameJSONText(string(got), tc.want) {
+		if err != nil || string(got) != tc.out && !sameJSONText(string(got), tc.out) {
 			t.Errorf("%T: got %q %x, %v", tc.codec, got, got, err)
 		}
-		if decoded, err := tc.codec.Decode([]byte(tc.want)); err != nil || !reflect.DeepEqual(decoded, p) {
+		if decoded, err := tc.codec.Decode([]byte(tc.spec)); err != nil || !reflect.DeepEqual(decoded, p) {
 			t.Errorf("%T: decoded %v, %v", tc.codec, decoded, err)
 		}
 	}
@@ -145,12 +154,16 @@ func TestSpecBinaryPatchOperations(t *testing.T) {
 	}
 }
 
-// The examples in "Compact Format" that differ from what this package writes.
+// The notations for spans in "Compact Format".
 func TestSpecCompactTimespans(t *testing.T) {
 	p, err := UnmarshalPatchCompact([]byte(`[[[123, 20]], [16, [123, 0], [[123, 1, 3], [7, 10, 1], [5, 2]]]]`))
 	want := []IDSpan{{NewID(123, 1), 3}, {NewID(7, 10), 1}, {NewID(123, 5), 2}}
 	if err != nil || !reflect.DeepEqual(p.Ops[0].Spans, want) {
 		t.Errorf("got %v, %v", p, err)
+	}
+	out := `[[[123, 20]], [16, [123, 0], [[123, 1, 3], [7, 10, 1], [123, 5, 2]]]]`
+	if got := must(MarshalPatchCompact(p)); !sameJSONText(string(got), out) {
+		t.Errorf("wrote %s", got)
 	}
 }
 

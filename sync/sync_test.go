@@ -362,15 +362,25 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 	badID.Ops[1].ID.Seq++
 	deepMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
 	deepMeta.Meta = map[string]any{"a": nested(maxNesting)}
+	con := func(v any) *crdt.Patch {
+		return crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.NewConOp(v)})
+	}
+	nanMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
+	nanMeta.Meta = []any{math.NaN()}
 	cases := map[string]*crdt.Patch{
-		"nil":            nil,
-		"empty":          {ID: crdt.NewID(sid, 100)},
-		"server session": crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
-		"system session": crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
-		"huge session":   crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
-		"exhausts clock": crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
-		"endless nop":    crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.NopOp(math.MaxInt)}, 3)), // more than maxLead even on 32-bit platforms
-		"too many ops":   crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
+		"NaN":                    con(math.NaN()),
+		"nested infinity":        con(map[string]any{"a": []any{float32(math.Inf(-1))}}),
+		"NaN metadata":           nanMeta,
+		"timestamp far ahead":    con(crdt.NewID(sid, 1<<33)),
+		"timestamp huge session": con(crdt.NewID(1<<53, 1)),
+		"nil":                    nil,
+		"empty":                  {ID: crdt.NewID(sid, 100)},
+		"server session":         crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
+		"system session":         crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
+		"huge session":           crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
+		"exhausts clock":         crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
+		"endless nop":            crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.NopOp(math.MaxInt)}, 3)), // more than maxLead even on 32-bit platforms
+		"too many ops":           crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
 		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
 			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
 		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
@@ -580,7 +590,6 @@ func TestResync(t *testing.T) {
 	}
 }
 
-// The snapshot was requested because of a gap that has closed by itself.
 // A few hundred bytes whose view would have 2^40 entries.
 func TestViewBombsAreRefused(t *testing.T) {
 	doc := crdt.NewDocument(sid)
@@ -618,6 +627,7 @@ func TestViewBombsAreRefused(t *testing.T) {
 	}
 }
 
+// The snapshot was requested because of a gap that has closed by itself.
 func TestResyncIgnoresOldSnapshot(t *testing.T) {
 	server, id := newServer("x")
 	a, b := connect(server, sid), connect(server, sid+1)
@@ -986,5 +996,21 @@ func TestRejectLongText(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second { // about 2 ms
 		t.Errorf("took %v", took)
+	}
+}
+
+// Whatever a server accepts, it must be able to store, load and continue.
+func TestAcceptedTimestampsSurviveRestart(t *testing.T) {
+	for _, codec := range []crdt.ModelCodec{crdt.SpecBinaryModelCodec{}, crdt.SpecCompactModelCodec{}, crdt.VerboseJSONModelCodec{}} {
+		server, _ := newServer("x")
+		for _, ts := range []crdt.ID{{SessionID: maxSeq, Seq: 1}, {SessionID: sid + 7, Seq: maxLead}, {Seq: 5}} {
+			m, _ := server.Snapshot()
+			p := crdt.NewPatch(crdt.NewID(sid, m.Clock.Seq), []crdt.Operation{crdt.NewConOp(ts)})
+			must(server.Submit(sid, p, nil, nil))
+		}
+		m, rev := server.Snapshot()
+		restarted := must(NewServerSession(must(codec.Decode(must(codec.Encode(m)), crdt.SessionServer)), rev))
+		id := connect(restarted, sid+1).Model().Clock.CurrentID()
+		must(restarted.Submit(sid+1, crdt.NewPatch(id, []crdt.Operation{crdt.NewObjOp()}), nil, nil))
 	}
 }

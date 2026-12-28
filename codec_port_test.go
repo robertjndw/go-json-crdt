@@ -510,3 +510,58 @@ func BenchmarkModelCodecs(b *testing.B) {
 		})
 	}
 }
+
+func TestModelCodecsLimitNesting(t *testing.T) {
+	nested := func(levels int) (v any) {
+		for range levels {
+			v = []any{v}
+		}
+		return v
+	}
+	doc := NewDocument(MinSessionID)
+	must(doc.SetRoot(nested(maxCBORNesting)))
+	for _, c := range modelCodecs {
+		must(c.Decode(must(c.Encode(doc.Model())), MinSessionID))
+	}
+	must(doc.SetRoot(nested(maxCBORNesting + 1)))
+	for _, c := range modelCodecs {
+		if data, err := c.Encode(doc.Model()); !errors.Is(err, ErrNotEncodable) || data != nil {
+			t.Errorf("%T: got %v", c, err)
+		}
+	}
+	deep := strings.Repeat("[", maxCBORNesting+1) + strings.Repeat("]", maxCBORNesting+1)
+	for c, data := range map[ModelCodec]string{
+		SpecCompactModelCodec{}: "[[65536,10],[0,[-1,1],[" + deep + "]]]",
+		VerboseJSONModelCodec{}: `{"time":[[65536,10]],"root":{"type":"val","id":[0,0],"value":{"type":"con","id":[65536,1],"value":[` + deep + `]}}}`,
+	} {
+		if m, err := c.Decode([]byte(data), MinSessionID); !errors.Is(err, ErrInvalidEncoding) || m != nil {
+			t.Errorf("%T: got %v", c, err)
+		}
+	}
+}
+
+func TestModelCodecsRefuseHugeIDs(t *testing.T) {
+	for _, id := range []ID{NewID(1<<53, 1), NewID(MinSessionID+1, 1<<53)} {
+		doc := NewDocument(MinSessionID)
+		must(doc.SetRoot(id))
+		for _, c := range []ModelCodec{SpecBinaryModelCodec{}, SpecCompactModelCodec{}} {
+			if data, err := c.Encode(doc.Model()); !errors.Is(err, ErrNotEncodable) || data != nil {
+				t.Errorf("%T: %v: got %v", c, id, err)
+			}
+		}
+	}
+}
+
+func TestModelCodecsCutTextIntoBlocks(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	str, _, _ := doc.SetRootStr()
+	must(doc.StrInsertAt(str, 0, strings.Repeat("ä😀", 5000)))
+	node := doc.Model().Index.Get(str).(*StrNode)
+	want := dumpModel(doc.Model())
+	node.Chunks = []*RGAChunk[string]{{ID: node.Chunks[0].ID, Data: node.View(nil).(string), Span: 15000}} // of another implementation
+	for _, c := range modelCodecs {
+		if got := dumpModel(must(c.Decode(must(c.Encode(doc.Model())), MinSessionID))); got != want {
+			t.Errorf("%T: text is not in blocks", c)
+		}
+	}
+}

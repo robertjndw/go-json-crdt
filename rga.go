@@ -213,6 +213,14 @@ func textBlocks(c *RGAChunk[string]) []*RGAChunk[string] {
 	return append(out, &RGAChunk[string]{ID: id, Data: c.Data[start:], Span: span})
 }
 
+func inTextBlocks(chunks []*RGAChunk[string]) []*RGAChunk[string] {
+	var out []*RGAChunk[string]
+	for _, c := range chunks {
+		out = append(out, textBlocks(c)...)
+	}
+	return out
+}
+
 // mergeInto appends r's elements to l.
 func mergeInto[T any](l, r *RGAChunk[T]) {
 	if !l.IsDeleted {

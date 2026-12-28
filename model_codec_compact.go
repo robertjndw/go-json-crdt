@@ -22,6 +22,9 @@ func EncodeModelCompact(m *Model) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkConstants(m, ErrNotEncodable); err != nil {
+		return nil, err
+	}
 	e := &compactModelEncoder{m: m, clocks: table, visited: make(map[ID]bool)}
 	var clocks []any
 	for _, c := range table.clocks {
@@ -53,7 +56,7 @@ func MarshalModelCompact(m *Model) ([]byte, error) {
 // DecodeModelVerbose for the session ID.
 func UnmarshalModelCompact(data []byte, sessionID uint64) (*Model, error) {
 	var doc []any
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalJSON(data, &doc); err != nil {
 		return nil, err
 	}
 	return DecodeModelCompact(doc, sessionID)
@@ -187,6 +190,9 @@ func DecodeModelCompact(doc []any, sessionID uint64) (*Model, error) {
 			}
 		}
 	}
+	if err := checkConstants(d.m, ErrInvalidEncoding); err != nil {
+		return nil, err
+	}
 	return d.m, nil
 }
 
@@ -307,6 +313,7 @@ func (d *compactModelDecoder) node(raw any, parent ID) (ID, error) {
 			}
 			return s, utf16Len(s), nil
 		})
+		n.Chunks = inTextBlocks(n.Chunks)
 	case nodeBin:
 		n := NewBinNode(id)
 		d.m.Index.Set(id, n)
