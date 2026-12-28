@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -575,5 +576,90 @@ func BenchmarkKeystroke(b *testing.B) {
 		p := must(doc.BuildPatch(func(tx *crdt.Tx) error { return tx.StrInsertAt(text, i, "x") }))
 		must(index.InspectPatch(p))
 		must(index.Apply(p))
+	}
+}
+
+// Once the halves of an emoji have been separated, they stay in chunks of their own.
+func TestTextSpliceStaysLocalAfterSplit(t *testing.T) {
+	doc := crdt.NewDocument(crdt.MinSessionID)
+	strID, _, _ := doc.SetRootStr()
+	hi := must(doc.StrInsertAt(strID, 0, "ä😀 ok")).ID.Tick(1)
+	must(doc.StrInsert(strID, hi, "|"))
+	must(doc.StrDeleteRange(strID, 2, 1))
+	index := NewPathIndex(doc.Model())
+
+	type splice struct {
+		offset, deleted int
+		text            string
+	}
+	for _, tc := range []struct {
+		edit func(tx *crdt.Tx) error
+		want splice
+	}{
+		{func(tx *crdt.Tx) error { return tx.StrInsertAt(strID, 6, "!") }, splice{6, 0, "!"}},
+		{func(tx *crdt.Tx) error { return tx.StrReplaceRange(strID, 4, 2, "no") }, splice{4, 2, "no"}},
+		{func(tx *crdt.Tx) error { return tx.StrReplaceRange(strID, 1, 2, "😁") }, splice{1, 2, "😁"}}, // same first half
+	} {
+		events := must(index.Apply(must(doc.BuildPatch(tc.edit))))
+		if len(events) != 1 || (splice{events[0].Offset, events[0].DeleteLen, events[0].Text}) != tc.want {
+			t.Errorf("got %+v, want %+v", events, tc.want)
+		}
+	}
+}
+
+func TestSetEventsWithoutChange(t *testing.T) {
+	doc, id := sampleDocument()
+	index := NewPathIndex(doc.Model())
+	set := func(key string, value any) []Event {
+		return must(index.Apply(must(doc.BuildPatch(func(tx *crdt.Tx) error { return tx.ObjSet(id(), key, value) }))))
+	}
+	if events := set("missing", crdt.Undefined{}); len(events) != 0 {
+		t.Errorf("deleted a missing key: got %+v", events)
+	}
+	set("n", 1)
+	if events := set("n", 1); len(events) != 1 || events[0].Old != 1 || events[0].New != 1 {
+		t.Errorf("same value: got %+v", events)
+	}
+}
+
+// Many changes in one container must not take quadratic time. Both took seconds.
+func TestManySiblings(t *testing.T) {
+	const n = 20_000
+	doc := crdt.NewDocument(crdt.MinSessionID)
+	children := make([]crdt.ID, n)
+	build := func(fn func(tx *crdt.Tx, i int)) *crdt.Patch {
+		return must(doc.BuildPatch(func(tx *crdt.Tx) error {
+			for i := range n {
+				fn(tx, i)
+			}
+			return nil
+		}))
+	}
+	root, _, _ := doc.SetRootObj()
+	index := NewPathIndex(doc.Model())
+	start := time.Now()
+	for _, p := range []func() *crdt.Patch{
+		func() *crdt.Patch {
+			return build(func(tx *crdt.Tx, i int) {
+				children[i] = tx.Obj()
+				tx.SetObj(root, []crdt.ObjEntry{{Key: fmt.Sprint(i), Value: children[i]}})
+			})
+		},
+		func() *crdt.Patch {
+			return build(func(tx *crdt.Tx, i int) {
+				tx.SetObj(children[i], []crdt.ObjEntry{{Key: "x", Value: tx.Con(i)}})
+			})
+		},
+	} {
+		p := p()
+		if paths := must(index.InspectPatch(p)); len(paths) < n {
+			t.Errorf("only %d paths", len(paths))
+		}
+		if events := must(index.Apply(p)); len(events) != n {
+			t.Errorf("%d events", len(events))
+		}
+	}
+	if took := time.Since(start); took > 2*time.Second { // about 0.2 s
+		t.Errorf("took %v", took)
 	}
 }

@@ -3,6 +3,7 @@ package observe
 import (
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -13,7 +14,8 @@ type EventKind int
 
 const (
 	// Set: the value at Path changed from Old to New. Undefined means that there
-	// is no value, i.e. the key was added or deleted.
+	// is no value, i.e. the key was added or deleted. Old and New can be equal, if
+	// the same value was written again.
 	Set EventKind = iota
 	// TextSplice: in the string at Path, DeleteLen UTF-16 code units at Offset
 	// were replaced by Text.
@@ -80,30 +82,29 @@ func (x *PathIndex) Apply(p *crdt.Patch) ([]Event, error) {
 
 	// Replaced values.
 	var sets []Event
+	var replacements replacedPaths
 	for _, s := range slots {
 		if child, ok := x.child(s); ok && (child != s.child || s.node == s.child) {
 			for _, path := range s.paths {
 				sets = append(sets, Event{Kind: Set, NodeID: s.node, Path: path, Old: s.old, New: x.view(child)})
+				replacements.add(s.node, path)
 			}
 		}
 	}
-	// A replacement carries the complete new value. Changes inside the old value,
-	// or made via a nested val node, are obsolete. A parent has the lower ID.
-	replaced := func(node crdt.ID, path Path) bool {
-		return slices.ContainsFunc(sets, func(e Event) bool {
-			return path.HasPrefix(e.Path) && (len(e.Path) < len(path) || e.NodeID.LessThan(node))
-		})
-	}
 	var out []Event
 	for _, e := range sets {
-		if !replaced(e.NodeID, e.Path) {
-			out = append(out, e)
+		if replacements.cover(e.NodeID, e.Path) {
+			continue
 		}
+		if n := len(e.Path); n > 0 && !e.Path[n-1].IsIndex && crdt.IsUndefined(e.Old) && crdt.IsUndefined(e.New) {
+			continue // a key that did not exist was deleted
+		}
+		out = append(out, e)
 	}
 	for _, s := range seqs {
 		splices := s.diff()
 		for _, path := range s.paths {
-			if replaced(s.node, path) {
+			if replacements.cover(s.node, path) {
 				continue
 			}
 			for _, e := range splices {
@@ -114,6 +115,43 @@ func (x *PathIndex) Apply(p *crdt.Patch) ([]Event, error) {
 	}
 	slices.SortStableFunc(out, func(a, b Event) int { return len(b.Path) - len(a.Path) })
 	return out, nil
+}
+
+// replacedPaths is a tree of the paths whose value was replaced.
+type replacedPaths struct {
+	replaced bool
+	node     crdt.ID // the one with the lowest ID, if several nodes share the path
+	next     map[PathSegment]*replacedPaths
+}
+
+func (r *replacedPaths) add(node crdt.ID, path Path) {
+	for _, seg := range path {
+		if r.next == nil {
+			r.next = make(map[PathSegment]*replacedPaths)
+		}
+		if r.next[seg] == nil {
+			r.next[seg] = &replacedPaths{}
+		}
+		r = r.next[seg]
+	}
+	if !r.replaced || node.LessThan(r.node) {
+		r.replaced, r.node = true, node
+	}
+}
+
+// cover reports whether a change is obsolete because of a replacement, which
+// carries the complete new value: changes inside the old value, or made via a
+// nested val node. A parent has the lower ID.
+func (r *replacedPaths) cover(node crdt.ID, path Path) bool {
+	for _, seg := range path {
+		if r.replaced {
+			return true
+		}
+		if r = r.next[seg]; r == nil {
+			return false
+		}
+	}
+	return r.replaced && r.node.LessThan(node)
 }
 
 // before records the visible state that the patch is about to change.
@@ -303,26 +341,56 @@ func diffChunks[T any](old []crdt.RGAChunk[T], now []*crdt.RGAChunk[T]) []splice
 
 func diffStr(old []crdt.RGAChunk[string], n *crdt.StrNode) []Event {
 	// When an edit separates or reunites the halves of a surrogate pair, the
-	// view also changes next to the edit. Report such strings as a whole.
-	valid, length := true, 0
+	// view also changes next to the edit. Compare the views of such strings.
+	valid := true
 	for _, c := range old {
 		valid = valid && utf8.ValidString(c.Data)
-		if !c.IsDeleted {
-			length += c.Span
-		}
 	}
 	for _, c := range n.Chunks {
 		valid = valid && utf8.ValidString(c.Data)
 	}
 	splices := diffChunks(old, n.Chunks)
 	if !valid && len(splices) > 0 {
-		return []Event{{Kind: TextSplice, DeleteLen: length, Text: n.View(nil).(string)}}
+		before := &crdt.StrNode{}
+		for i := range old {
+			before.Chunks = append(before.Chunks, &old[i])
+		}
+		return diffText(before.View(nil).(string), n.View(nil).(string))
 	}
 	var out []Event
 	for _, s := range splices {
 		out = append(out, Event{Kind: TextSplice, Offset: s.offset, DeleteLen: s.deleted, Text: strings.Join(s.inserted, "")})
 	}
 	return out
+}
+
+// diffText returns the change between two texts, without what they have in common
+// at both ends. It never cuts a surrogate pair in half.
+func diffText(old, now string) []Event {
+	if old == now {
+		return nil
+	}
+	offset := 0
+	for len(old) > 0 && len(now) > 0 {
+		a, size := utf8.DecodeRuneInString(old)
+		if b, _ := utf8.DecodeRuneInString(now); a != b {
+			break
+		}
+		old, now = old[size:], now[size:]
+		offset += utf16.RuneLen(a)
+	}
+	for len(old) > 0 && len(now) > 0 {
+		a, size := utf8.DecodeLastRuneInString(old)
+		if b, _ := utf8.DecodeLastRuneInString(now); a != b {
+			break
+		}
+		old, now = old[:len(old)-size], now[:len(now)-size]
+	}
+	deleted := 0
+	for _, r := range old {
+		deleted += utf16.RuneLen(r)
+	}
+	return []Event{{Kind: TextSplice, Offset: offset, DeleteLen: deleted, Text: now}}
 }
 
 func diffBin(old []crdt.RGAChunk[[]byte], n *crdt.BinNode) []Event {

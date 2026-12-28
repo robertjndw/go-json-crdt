@@ -408,6 +408,13 @@ type resolver struct {
 	added    map[crdt.ID][]edge // references of a patch that is not applied yet
 	memo     map[crdt.ID]*resolved
 	segments int // total length of all paths so far
+	parents  map[crdt.ID]*parent
+}
+
+// parent remembers the references in a node, if many of its children are resolved.
+type parent struct {
+	lookups  int
+	children map[crdt.ID][]edge
 }
 
 type resolved struct {
@@ -416,7 +423,7 @@ type resolved struct {
 }
 
 func (x *PathIndex) resolver() *resolver {
-	return &resolver{x: x, added: make(map[crdt.ID][]edge), memo: make(map[crdt.ID]*resolved)}
+	return &resolver{x: x, added: make(map[crdt.ID][]edge), memo: make(map[crdt.ID]*resolved), parents: make(map[crdt.ID]*parent)}
 }
 
 func (r *resolver) spend(segments int) error {
@@ -447,7 +454,7 @@ func (r *resolver) resolve(id crdt.ID, recursion int) (*resolved, error) {
 		res.paths = []Path{{}}
 		return res, nil
 	}
-	for _, e := range append(r.x.edges(id), r.added[id]...) {
+	for _, e := range append(r.edges(id), r.added[id]...) {
 		above, err := r.resolve(e.parent, recursion+1)
 		if err != nil {
 			return nil, err
@@ -469,44 +476,67 @@ func (r *resolver) resolve(id crdt.ID, recursion int) (*resolved, error) {
 	return res, nil
 }
 
-// edges returns the current references to a node.
-func (x *PathIndex) edges(child crdt.ID) []edge {
+// edges returns the current references to a node. Reading all of a parent for each
+// of its children would take quadratic time, so this happens only a few times.
+func (r *resolver) edges(child crdt.ID) []edge {
 	var out []edge
-	for _, parent := range x.parents[child] {
-		if parent.IsZero() {
-			if x.model.Root.Value == child {
-				out = append(out, edge{parent, nil})
-			}
+	for _, id := range r.x.parents[child] {
+		p := r.parents[id]
+		if p == nil {
+			p = &parent{}
+			r.parents[id] = p
+		}
+		if p.lookups++; p.lookups <= 4 {
+			r.x.eachEdge(id, func(c crdt.ID, seg PathSegment, hasSeg bool) {
+				if c == child {
+					out = append(out, newEdge(id, seg, hasSeg))
+				}
+			})
 			continue
 		}
-		switch n := x.model.Index.Get(parent).(type) {
-		case *crdt.ValNode:
-			if n.Value == child {
-				out = append(out, edge{parent, nil})
-			}
-		case *crdt.ObjNode:
-			for key, id := range n.Map {
-				if id == child {
-					out = append(out, edge{parent, []PathSegment{Key(key)}})
-				}
-			}
-		case *crdt.VecNode:
-			for i, id := range n.Map {
-				if id == child {
-					out = append(out, edge{parent, []PathSegment{Index(i)}})
-				}
-			}
-		case *crdt.ArrNode:
-			index := 0
-			for _, c := range n.Chunks {
-				for _, id := range c.Data { // empty if deleted
-					if id == child {
-						out = append(out, edge{parent, []PathSegment{Index(index)}})
-					}
-					index++
-				}
+		if p.children == nil {
+			p.children = make(map[crdt.ID][]edge)
+			r.x.eachEdge(id, func(c crdt.ID, seg PathSegment, hasSeg bool) {
+				p.children[c] = append(p.children[c], newEdge(id, seg, hasSeg))
+			})
+		}
+		out = append(out, p.children[child]...)
+	}
+	return out
+}
+
+func newEdge(parent crdt.ID, seg PathSegment, hasSeg bool) edge {
+	if !hasSeg {
+		return edge{parent, nil}
+	}
+	return edge{parent, []PathSegment{seg}}
+}
+
+// eachEdge calls fn for every current reference in a node, or in the root. There
+// is no segment if the node is a val.
+func (x *PathIndex) eachEdge(parent crdt.ID, fn func(child crdt.ID, seg PathSegment, hasSeg bool)) {
+	if parent.IsZero() {
+		fn(x.model.Root.Value, PathSegment{}, false)
+		return
+	}
+	switch n := x.model.Index.Get(parent).(type) {
+	case *crdt.ValNode:
+		fn(n.Value, PathSegment{}, false)
+	case *crdt.ObjNode:
+		for key, id := range n.Map {
+			fn(id, Key(key), true)
+		}
+	case *crdt.VecNode:
+		for i, id := range n.Map {
+			fn(id, Index(i), true)
+		}
+	case *crdt.ArrNode:
+		index := 0
+		for _, c := range n.Chunks {
+			for _, id := range c.Data { // empty if deleted
+				fn(id, Index(index), true)
+				index++
 			}
 		}
 	}
-	return out
 }
