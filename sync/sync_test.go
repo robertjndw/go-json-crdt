@@ -457,8 +457,7 @@ func TestSimulatedNetwork(t *testing.T) {
 			return stored.Apply(c.Patch)
 		}
 
-		var submit func(c *ClientSession, p *crdt.Patch)
-		submit = func(c *ClientSession, p *crdt.Patch) {
+		submit := func(c *ClientSession, p *crdt.Patch) {
 			if rng.Intn(10) == 0 {
 				return // lost
 			}

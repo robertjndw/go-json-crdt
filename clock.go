@@ -182,11 +182,11 @@ func (cv *ClockVector) Observe(id ID) {
 // preserving peer knowledge. The original session is added to the new peers.
 func (cv *ClockVector) Fork(newSessionID uint64) *ClockVector {
 	newCV := NewClockVector(newSessionID)
-	newCV.Clock.Seq = cv.Clock.Seq
+	newCV.Seq = cv.Seq
 	for sid, seq := range cv.Peers {
 		newCV.Peers[sid] = seq
 	}
-	newCV.Peers[cv.SessionID] = cv.Clock.Seq - 1
+	newCV.Peers[cv.SessionID] = cv.Seq - 1
 	return newCV
 }
 

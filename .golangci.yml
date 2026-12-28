@@ -1,0 +1,9 @@
+version: "2"
+linters:
+  exclusions:
+    presets:
+      - std-error-handling # errors of Close and the like
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck

@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install dependencies
+        run: go mod download
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "::error::Not formatted, run gofmt -w on: ${files//$'\n'/ }"
+            exit 1
+          fi
+      - name: Lint
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+      - name: Build
+        run: go build ./...
+      - name: Test with Go
+        run: go test -race -json ./... > TestResults.json
+      - name: Upload Go test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Go-results
+          path: TestResults.json
+      - name: Check that it compiles for 32-bit platforms
+        run: GOARCH=386 go vet ./...
+      - name: Build for browsers and report size and speed
+        run: ./wasm/build.sh && node wasm/bench.mjs
+      - name: Upload browser build
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm
+          path: wasm/dist
+          if-no-files-found: error

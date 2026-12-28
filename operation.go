@@ -44,16 +44,16 @@ type Operation struct {
 	Ref  ID // Reference element ID (for ins_str, ins_bin, ins_arr)
 
 	// Payloads (only one is used per operation type)
-	Value      any // For new_con: the constant value
-	InsValID   ID          // For ins_val: the new value reference
-	ObjEntries []ObjEntry  // For ins_obj: key-value pairs
-	VecEntries []VecEntry  // For ins_vec: index-value pairs
-	StrData    string      // For ins_str: text to insert
-	BinData    []byte      // For ins_bin: binary data to insert
-	ArrData    []ID        // For ins_arr: element references to insert
-	UpdArrID   ID          // For upd_arr: new value reference for a specific arr element
-	Spans      []IDSpan    // For del: ranges to delete
-	NopLen     int         // For nop: number of ticks to skip
+	Value      any        // For new_con: the constant value
+	InsValID   ID         // For ins_val: the new value reference
+	ObjEntries []ObjEntry // For ins_obj: key-value pairs
+	VecEntries []VecEntry // For ins_vec: index-value pairs
+	StrData    string     // For ins_str: text to insert
+	BinData    []byte     // For ins_bin: binary data to insert
+	ArrData    []ID       // For ins_arr: element references to insert
+	UpdArrID   ID         // For upd_arr: new value reference for a specific arr element
+	Spans      []IDSpan   // For del: ranges to delete
+	NopLen     int        // For nop: number of ticks to skip
 }
 
 // ObjEntry represents a key-value pair for ins_obj operations.
