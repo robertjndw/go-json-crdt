@@ -723,9 +723,10 @@ func TestTooManyCopies(t *testing.T) {
 }
 
 // The running total has to be exact: if it was too low, the limit could be passed,
-// and if it was too high, valid patches would be refused for good.
+// and if it was too high, valid patches would be refused for good. Inspecting a
+// patch must not change it, since a server may still refuse the patch afterwards.
 func TestCopiesAreCountedExactly(t *testing.T) {
-	shared := 0
+	shared, refused := 0, 0
 	for seed := range int64(1500) {
 		rng := rand.New(rand.NewSource(seed))
 		doc := crdt.NewDocument(crdt.MinSessionID)
@@ -734,6 +735,7 @@ func TestCopiesAreCountedExactly(t *testing.T) {
 		var nodes []crdt.ID
 		for step := range 60 {
 			author := []*crdt.Document{doc, peer}[rng.Intn(2)]
+			known := len(nodes)
 			p := must(author.BuildPatch(func(tx *crdt.Tx) error {
 				if step == 0 || rng.Intn(3) == 0 {
 					nodes = append(nodes, []func() crdt.ID{tx.Obj, tx.Arr, tx.Str, tx.Val, tx.Vec, tx.Bin,
@@ -781,12 +783,15 @@ func TestCopiesAreCountedExactly(t *testing.T) {
 			if p == nil {
 				continue
 			}
-			if _, err := index.InspectPatch(p); err != nil {
-				break // too many paths
-			}
-			must(index.Apply(p))
-			if author == peer || rng.Intn(4) > 0 { // the peer does not know everything
-				peer.ApplyPatch(p)
+			_, err := index.InspectPatch(p)
+			refuse := err != nil || step > 0 && rng.Intn(4) == 0 // too many paths, or by a policy
+			if refuse {
+				nodes = nodes[:known]
+			} else {
+				must(index.Apply(p))
+				if author == peer || rng.Intn(4) > 0 { // the peer does not know everything
+					peer.ApplyPatch(p)
+				}
 			}
 			if !index.counted {
 				continue
@@ -795,11 +800,14 @@ func TestCopiesAreCountedExactly(t *testing.T) {
 				t.Fatalf("seed %d, step %d: counted %d bytes, want %d", seed, step, index.copies, want)
 			} else if want > 0 {
 				shared++
+				if refuse {
+					refused++
+				}
 			}
 		}
 	}
-	if shared < 3000 {
-		t.Errorf("only %d steps with shared nodes; the test lost its bite", shared)
+	if shared < 3000 || refused < 500 {
+		t.Errorf("only %d steps with shared nodes, %d of them refused; the test lost its bite", shared, refused)
 	}
 }
 
