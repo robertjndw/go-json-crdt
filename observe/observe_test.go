@@ -663,3 +663,61 @@ func TestManySiblings(t *testing.T) {
 		t.Errorf("took %v", took)
 	}
 }
+
+// A large node in many places takes few paths, but a lot of memory.
+func TestTooManyCopies(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	link := func(tx *crdt.Tx, root, id crdt.ID, from, to int) {
+		for i := from; i < to; i++ {
+			tx.SetObj(root, []crdt.ObjEntry{{Key: fmt.Sprint(i), Value: id}})
+		}
+	}
+	for name, tc := range map[string]struct {
+		refusedAt int // step
+		step      func(tx *crdt.Tx, root crdt.ID, id *crdt.ID, i int)
+	}{
+		"at once": {0, func(tx *crdt.Tx, root crdt.ID, id *crdt.ID, i int) {
+			*id = tx.Con(big)
+			link(tx, root, *id, 0, 1000)
+		}},
+		"filled later": {1, func(tx *crdt.Tx, root crdt.ID, id *crdt.ID, i int) {
+			if i > 0 {
+				tx.InsStr(*id, *id, big)
+				return
+			}
+			*id = tx.Str()
+			link(tx, root, *id, 0, 1000)
+		}},
+		"one by one": {64, func(tx *crdt.Tx, root crdt.ID, id *crdt.ID, i int) {
+			if i == 0 {
+				*id = tx.Con(big)
+			}
+			link(tx, root, *id, i, i+1)
+		}},
+	} {
+		doc := crdt.NewDocument(crdt.MinSessionID)
+		root, _, _ := doc.SetRootObj()
+		index := NewPathIndex(doc.Model())
+		var id crdt.ID
+		for i := range tc.refusedAt + 1 {
+			p := must(doc.BuildPatch(func(tx *crdt.Tx) error { tc.step(tx, root, &id, i); return nil }))
+			if _, err := index.InspectPatch(p); errors.Is(err, ErrTooComplex) != (i == tc.refusedAt) {
+				t.Errorf("%s, step %d: got %v", name, i, err)
+			}
+			must(index.Apply(p))
+		}
+	}
+
+	// Without copies, size does not matter.
+	doc := crdt.NewDocument(crdt.MinSessionID)
+	p := must(doc.BuildPatch(func(tx *crdt.Tx) error {
+		root := tx.Obj()
+		tx.SetVal(crdt.ZeroID, root)
+		value := tx.Con(strings.Repeat(big, 70))
+		tx.SetObj(root, []crdt.ObjEntry{{Key: "a", Value: value}})
+		return nil
+	}))
+	if _, err := NewPathIndex(doc.Model()).InspectPatch(p); err != nil {
+		t.Errorf("large value: got %v", err)
+	}
+}

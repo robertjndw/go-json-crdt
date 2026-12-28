@@ -22,6 +22,9 @@ var ErrTooComplex = errors.New("observe: document would be nested too deeply or 
 const (
 	maxPaths = 1024 // to a single node
 	maxDepth = 1000 // nodes between a node and the root
+	// maxCopies limits how many bytes the view may take up because nodes are used in
+	// several places. A document without shared nodes can be of any size.
+	maxCopies = 64 << 20
 	// maxSegments limits the total length of the paths computed for one patch.
 	maxSegments = 1 << 20
 )
@@ -205,8 +208,12 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 	}
 	r := x.resolver()
 	links := make(map[crdt.ID][]crdt.ID) // parent -> children added by the patch
+	added := make(map[crdt.ID]int64)     // node -> size of what the patch adds to it
 	for i := range p.Ops {
 		op := &p.Ops[i]
+		if id, size := addedSize(op); size > 0 {
+			added[id] += size
+		}
 		eachLink(op, func(child crdt.ID, seg ...PathSegment) {
 			if !child.GreaterThan(op.Node) {
 				return // has no effect
@@ -218,8 +225,26 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 			links[op.Node] = append(links[op.Node], child)
 		})
 	}
-	if err := x.checkComplexity(links); err != nil {
+	shared, err := x.checkComplexity(links)
+	if err != nil {
 		return nil, err
+	}
+	for id := range added {
+		if shared {
+			break
+		}
+		paths, err := r.paths(id)
+		if err != nil {
+			return nil, err
+		}
+		shared = len(paths) > 1
+	}
+	// ponytail: reads the whole document for each patch that touches shared nodes;
+	// keep a running total if they turn out to be common.
+	if shared {
+		if err := x.checkCopies(links, added); err != nil {
+			return nil, err
+		}
 	}
 
 	var out []Path
@@ -296,7 +321,9 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 // returns ErrTooComplex if anything below them would exceed the limits. This
 // matters for nodes created earlier: as long as they were not linked, nobody
 // could tell where they would end up.
-func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) error {
+//
+// shared is false if none of these nodes can have more than one path.
+func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) (shared bool, err error) {
 	before := x.resolver()
 	ways, depth := make(map[crdt.ID]int), make(map[crdt.ID]int)
 	reachable := make(map[crdt.ID]bool)
@@ -312,7 +339,7 @@ func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) error {
 	for parent, children := range links {
 		paths, err := before.paths(parent)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, child := range children {
 			if len(paths) > 0 {
@@ -335,11 +362,135 @@ func (x *PathIndex) checkComplexity(links map[crdt.ID][]crdt.ID) error {
 	slices.SortFunc(order, crdt.ID.Compare)
 	for _, id := range order {
 		if ways[id] > maxPaths || depth[id] > maxDepth {
-			return ErrTooComplex
+			return false, ErrTooComplex
 		}
+		shared = shared || ways[id] > 1 || len(x.parents[id]) > 0
 		x.eachChild(id, links, func(child crdt.ID) { visit(child, ways[id], depth[id]+1) })
 	}
+	return shared, nil
+}
+
+// checkCopies returns ErrTooComplex if shared nodes would make the view too large.
+// links and added describe a patch that is not applied yet.
+//
+// This looks at the whole document, not only at what the patch changes. Otherwise
+// many small patches could add up to any size.
+func (x *PathIndex) checkCopies(links map[crdt.ID][]crdt.ID, added map[crdt.ID]int64) error {
+	eachChild := func(id crdt.ID, fn func(child crdt.ID)) {
+		if id.IsZero() && !x.model.Root.Value.IsZero() {
+			fn(x.model.Root.Value)
+		}
+		x.eachChild(id, links, fn)
+	}
+	paths := map[crdt.ID]int64{crdt.ZeroID: 1}
+	order := []crdt.ID{crdt.ZeroID}
+	for i := 0; i < len(order); i++ {
+		eachChild(order[i], func(child crdt.ID) {
+			if _, ok := paths[child]; !ok {
+				paths[child] = 0
+				order = append(order, child)
+			}
+		})
+	}
+	slices.SortFunc(order, crdt.ID.Compare) // parents first, see checkComplexity
+	var copies int64
+	for _, id := range order {
+		n := paths[id]
+		if n > 1 {
+			// Neither factor can get large enough for an overflow.
+			if copies += (n - 1) * (nodeSize(x.model.Index.Get(id)) + added[id]); copies > maxCopies {
+				return ErrTooComplex
+			}
+		}
+		eachChild(id, func(child crdt.ID) { paths[child] = min(paths[child]+n, 1<<24) })
+	}
 	return nil
+}
+
+// Rough numbers of bytes in a view.
+const (
+	sizeOfValue = 16
+	sizeOfNode  = 64
+)
+
+// nodeSize returns the size of a node in the view, without its children.
+func nodeSize(n crdt.Node) int64 {
+	size := int64(sizeOfNode)
+	switch n := n.(type) {
+	case nil:
+		return 0
+	case *crdt.ConNode:
+		size += constantSize(n.Value)
+	case *crdt.ObjNode:
+		for key := range n.Map {
+			size += sizeOfValue + int64(len(key))
+		}
+	case *crdt.VecNode:
+		length := 0
+		for i := range n.Map {
+			length = max(length, i+1)
+		}
+		size += sizeOfValue * int64(length)
+	case *crdt.StrNode:
+		for _, c := range n.Chunks {
+			size += int64(len(c.Data)) // empty if deleted
+		}
+	case *crdt.BinNode:
+		for _, c := range n.Chunks {
+			size += int64(len(c.Data))
+		}
+	case *crdt.ArrNode:
+		for _, c := range n.Chunks {
+			size += sizeOfValue * int64(len(c.Data))
+		}
+	}
+	return size
+}
+
+// addedSize returns by how much an operation makes a node larger, at most.
+func addedSize(op *crdt.Operation) (node crdt.ID, size int64) {
+	switch op.Op {
+	case crdt.OpNewCon:
+		return op.ID, sizeOfNode + constantSize(op.Value)
+	case crdt.OpNewVal, crdt.OpNewObj, crdt.OpNewVec, crdt.OpNewStr, crdt.OpNewBin, crdt.OpNewArr:
+		return op.ID, sizeOfNode
+	case crdt.OpInsObj:
+		for _, e := range op.ObjEntries {
+			size += sizeOfValue + int64(len(e.Key))
+		}
+	case crdt.OpInsVec:
+		for _, e := range op.VecEntries {
+			if e.Index < 256 { // others have no effect
+				size = max(size, sizeOfValue*int64(e.Index+1))
+			}
+		}
+	case crdt.OpInsStr:
+		size = int64(len(op.StrData))
+	case crdt.OpInsBin:
+		size = int64(len(op.BinData))
+	case crdt.OpInsArr:
+		size = sizeOfValue * int64(len(op.ArrData))
+	}
+	return op.Node, size
+}
+
+func constantSize(v any) int64 {
+	size := int64(sizeOfValue)
+	switch v := v.(type) {
+	case string:
+		size += int64(len(v))
+	case []byte:
+		size += int64(len(v))
+	case []any:
+		for _, e := range v {
+			size += constantSize(e)
+		}
+	case map[string]any:
+		for key, e := range v {
+			size += int64(len(key)) + constantSize(e)
+		}
+	}
+	return size
 }
 
 // eachChild calls fn for every current reference in a node, and every added one.
