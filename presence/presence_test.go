@@ -236,6 +236,20 @@ func TestLeaveAtTheLastVersion(t *testing.T) {
 	must(store(&now).Apply(must(store(&now).Set(bob, State{}))))
 }
 
+func TestHugeSessionID(t *testing.T) {
+	now := time.UnixMilli(1000)
+	s := store(&now)
+	must(store(&now).Apply(must(s.Set(maxInteger, State{}))))
+	for _, publish := range []func() ([]byte, error){
+		func() ([]byte, error) { return s.Set(maxInteger+1, State{}) },
+		func() ([]byte, error) { return s.Leave(maxInteger + 1) },
+	} {
+		if update, err := publish(); !errors.Is(err, crdt.ErrNotEncodable) || update != nil || len(s.Peers()) != 1 {
+			t.Errorf("got %x, %v", update, err)
+		}
+	}
+}
+
 func TestReconnectWithSlowClock(t *testing.T) {
 	serverTime := time.UnixMilli(1_000_000)
 	clientTime := serverTime.Add(-8 * time.Second)

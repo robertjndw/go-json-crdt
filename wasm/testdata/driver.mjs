@@ -13,6 +13,7 @@ const sessions = new Map();
 const decode = (_, v) => {
   if (typeof v?.$bytes === "string") return new Uint8Array(Buffer.from(v.$bytes, "base64"));
   if (typeof v?.$text === "string") return new Text(v.$text);
+  if (typeof v?.$js === "string") return (0, eval)(v.$js); // for what JSON cannot represent
   if (v?.$cycle) {
     const cycle = {};
     return (cycle.self = cycle);

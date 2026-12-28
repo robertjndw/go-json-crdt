@@ -10,6 +10,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"syscall/js"
@@ -108,11 +109,14 @@ func create(args []js.Value) (any, error) {
 			return nil, err
 		}
 	}
-	client, err := sync.NewClientSession(id, m, uint64(args[2].Float()))
+	client, err := sync.NewClientSession(id, m, revision(args[2]))
 	if err != nil {
 		return nil, err
 	}
 	ttl := min(args[3].Float(), 1e12) // may be Infinity
+	if !(ttl >= 0) {
+		return nil, errors.New("presenceTtl must not be negative or NaN")
+	}
 	lastID++
 	sessions[lastID] = &session{
 		id:       id,
@@ -154,7 +158,7 @@ func (s *session) operation(tx *crdt.Tx, op js.Value) error {
 	if err != nil {
 		return err
 	}
-	number := func(name string) int { return op.Get(name).Int() }
+	number := func(name string) int { return integer(op.Get(name)) }
 	switch name {
 	case "strReplace":
 		return tx.StrReplaceRange(id, number("offset"), number("length"), text(op.Get("text")))
@@ -251,6 +255,7 @@ func newNode(tx *crdt.Tx, v js.Value, depth int) (crdt.ID, error) {
 		tx.InsArr(id, id, items)
 		return id, nil
 	}
+	checkPlain(v)
 	id := tx.Obj()
 	keys := js.Global().Get("Object").Call("keys", v)
 	entries := make([]crdt.ObjEntry, keys.Length())
@@ -274,7 +279,7 @@ func (s *session) receive(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	events, err := s.client.Receive(sync.Commit{Rev: uint64(args[0].Float()), Patch: p})
+	events, err := s.client.Receive(sync.Commit{Rev: revision(args[0]), Patch: p})
 	return eventsToJS(events), err
 }
 
@@ -296,7 +301,7 @@ func (s *session) resync(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, s.client.Resync(m, uint64(args[1].Float()))
+	return nil, s.client.Resync(m, revision(args[1]))
 }
 
 func (s *session) pending([]js.Value) (any, error) { return encodePatches(s.client.Pending()) }
@@ -340,9 +345,9 @@ func (s *session) find(path js.Value) crdt.Node {
 		case *crdt.ObjNode:
 			child = n.Map[text(seg)]
 		case *crdt.VecNode:
-			child = n.Map[seg.Int()]
+			child = n.Map[integer(seg)]
 		case *crdt.ArrNode:
-			index := seg.Int()
+			index := integer(seg)
 			for _, c := range n.Chunks {
 				if c.IsDeleted {
 					continue
@@ -402,7 +407,7 @@ func (s *session) anchorAt(args []js.Value) (any, error) {
 	default:
 		return nil, errors.New("bias must be left or right")
 	}
-	a, err := crdt.AnchorAt(n, args[1].Int(), bias)
+	a, err := crdt.AnchorAt(n, integer(args[1]), bias)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +431,7 @@ func (s *session) selectionAt(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	sel, err := crdt.SelectionAt(n, args[1].Int(), args[2].Int())
+	sel, err := crdt.SelectionAt(n, integer(args[1]), integer(args[2]))
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +459,7 @@ func (s *session) setPresence(args []js.Value) (any, error) {
 		state.Path = observe.Path{}
 		for _, seg := range array(path) {
 			if seg.Type() == js.TypeNumber {
-				state.Path = append(state.Path, observe.Index(seg.Int()))
+				state.Path = append(state.Path, observe.Index(integer(seg)))
 			} else {
 				state.Path = append(state.Path, observe.Key(text(seg)))
 			}
@@ -596,6 +601,7 @@ func toConstant(v js.Value, depth int) any {
 			}
 			return out
 		}
+		checkPlain(v)
 		out := map[string]any{}
 		keys := js.Global().Get("Object").Call("keys", v)
 		for i := range keys.Length() {
@@ -622,6 +628,34 @@ func text(v js.Value) string {
 		panic(errors.New("expected a string, not " + v.Type().String()))
 	}
 	return v.String()
+}
+
+// integer refuses fractions, NaN and everything that a double cannot count exactly.
+// Converting them would result in arbitrary numbers.
+func integer(v js.Value) int {
+	f := v.Float()
+	if f != math.Trunc(f) || math.Abs(f) > 1<<53-1 {
+		panic(errors.New("expected an integer"))
+	}
+	return int(f)
+}
+
+func revision(v js.Value) uint64 {
+	n := integer(v)
+	if n < 0 {
+		panic(errors.New("revision must not be negative"))
+	}
+	return uint64(n)
+}
+
+// checkPlain refuses Date, Map and other instances of classes, whose content is
+// not in their properties. The prototype of a plain object is null, or has no
+// prototype itself; this also works for objects from another frame.
+func checkPlain(v js.Value) {
+	prototype := js.Global().Get("Object").Get("getPrototypeOf")
+	if p := prototype.Invoke(v); !p.IsNull() && !prototype.Invoke(p).IsNull() {
+		panic(errors.New("cannot store an instance of a class, only plain objects, arrays and Uint8Array"))
+	}
 }
 
 func array(v js.Value) []js.Value {

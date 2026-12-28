@@ -103,6 +103,9 @@ func (s *Store) Leave(sessionID uint64) ([]byte, error) {
 }
 
 func (s *Store) publish(sessionID uint64, state *State) ([]byte, error) {
+	if sessionID > maxInteger {
+		return nil, crdt.ErrNotEncodable // others would refuse the update
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Based on the time, so that it still increases after the entry was forgotten.

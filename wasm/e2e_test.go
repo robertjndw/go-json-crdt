@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -52,6 +53,12 @@ func build(t *testing.T) (node, dir string) {
 	dir = t.TempDir()
 	if out, err := exec.Command("sh", "build.sh", dir).CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
+	}
+	if err := os.Chmod(filepath.Join(dir, "wasm_exec.js"), 0o444); err != nil { // like in some Go installations
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sh", "build.sh", dir).CombinedOutput(); err != nil {
+		t.Fatalf("build again: %v\n%s", err, out)
 	}
 	return node, dir
 }
@@ -352,6 +359,10 @@ func TestArgumentsOfTheWrongType(t *testing.T) {
 	d.must(0, &str, "node", []any{"str"})
 	d.must(0, &arr, "node", []any{"arr"})
 	bin.ID = str.ID // the bytes are checked first
+	expr := func(code string) any { return map[string]any{"$js": code} }
+	nan := expr("NaN")
+	remote := data(must(crdt.SpecBinaryPatchCodec{}.Encode(crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), []crdt.Operation{crdt.NewObjOp()}))))
+	snapshot := data(must(crdt.SpecBinaryModelCodec{}.Encode(crdt.NewServerModel(1))))
 	var before, after any
 	d.must(0, &before, "value")
 	var pending []patch
@@ -380,6 +391,13 @@ func TestArgumentsOfTheWrongType(t *testing.T) {
 		{"setPresence", []any{map[string]any{"path": "str"}}}, {"setPresence", []any{map[string]any{"path": huge}}},
 		{"setPresence", []any{map[string]any{"path": []any{true}}}}, {"setPresence", []any{map[string]any{"selection": huge}}},
 		{"setPresence", []any{map[string]any{"path": ""}}}, {"setPresence", []any{map[string]any{"path": false}}},
+		{"strInsert", []any{str.ID, nan, "a"}}, {"strInsert", []any{str.ID, 0.5, "a"}}, {"strDelete", []any{str.ID, 0, nan}}, {"strDelete", []any{str.ID, 0, int64(1 << 53)}},
+		{"arrInsert", []any{arr.ID, nan, 1}}, {"arrDelete", []any{arr.ID, 0, 0.5}}, {"value", []any{[]any{"arr", nan}}}, {"node", []any{[]any{"arr", 0.5}}},
+		{"receive", []any{nan, remote}}, {"receive", []any{-1, remote}}, {"receive", []any{1.5, remote}}, {"receive", []any{expr("Infinity"), remote}}, {"receive", []any{int64(1 << 53), remote}},
+		{"resync", []any{snapshot, nan}}, {"resync", []any{snapshot, -1}},
+		{"anchorAt", []any{str.ID, nan}}, {"selectionAt", []any{str.ID, 0, nan}}, {"selectionAt", []any{str.ID, 0.5}}, {"setPresence", []any{map[string]any{"path": []any{"arr", nan}}}},
+		{"setRoot", []any{expr("new Date()")}}, {"objSet", []any{obj.ID, "k", []any{expr("new Map([[1, 2]])")}}}, {"objSet", []any{obj.ID, "k", expr("new ArrayBuffer(4)")}},
+		{"objSet", []any{obj.ID, "k", expr("new Float32Array(4)")}}, {"objSet", []any{obj.ID, "k", expr("new (class A { b = 1 })()")}}, {"setPresence", []any{map[string]any{"user": expr("new Date()")}}},
 		{"setPresence", []any{map[string]any{"selection": 0}}}, {"setPresence", []any{map[string]any{"selection": ""}}},
 	} {
 		err := d.call(0, nil, tc.method, tc.args...)
@@ -387,7 +405,10 @@ func TestArgumentsOfTheWrongType(t *testing.T) {
 			t.Errorf("%s%v: got %v", tc.method, tc.args, err)
 		}
 	}
-	for _, options := range []any{map[string]any{"snapshot": huge}, map[string]any{"snapshot": "abc"}, map[string]any{"sessionId": "x"}} {
+	for _, options := range []any{
+		map[string]any{"rev": nan}, map[string]any{"rev": -1}, map[string]any{"rev": 0.5},
+		map[string]any{"presenceTtl": nan}, map[string]any{"presenceTtl": -1}, map[string]any{"presenceTtl": "5"},
+		map[string]any{"snapshot": huge}, map[string]any{"snapshot": "abc"}, map[string]any{"sessionId": "x"}} {
 		if err := d.call(1, nil, "create", options); err == nil {
 			t.Errorf("create%v: no error", options)
 		}
@@ -502,7 +523,8 @@ func TestJavaScriptAPI(t *testing.T) {
 	if d.must(a, &view, "value"); view["__proto__"] != 1.0 {
 		t.Errorf("got %v", view)
 	}
-	d.must(2, nil, "create", map[string]any{"presenceTtl": 1e300})
+	d.must(2, nil, "create", map[string]any{"presenceTtl": map[string]any{"$js": "Infinity"}})
+	d.must(2, nil, "setRoot", map[string]any{"$js": "Object.assign(Object.create(null), { a: 1 })"})
 	d.must(a, &update, "setPresence", map[string]any{"path": nil, "selection": nil})
 	d.must(a, &update, "setPresence", map[string]any{})
 	d.must(2, nil, "receivePresence", update)

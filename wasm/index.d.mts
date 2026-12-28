@@ -2,9 +2,17 @@
 export type Id = string;
 /** Object keys and array indices, from the root. */
 export type Path = (string | number)[];
-/** The document as plain data. `undefined` is only possible inside of arrays. */
+/**
+ * The document as plain data. `undefined` is only possible inside of arrays.
+ *
+ * Numbers are doubles: integers beyond 2^53 that were written in Go arrive rounded, so store them as
+ * strings if they have to be exact. Servers reject NaN and infinite numbers.
+ */
 export type Value = null | undefined | boolean | number | string | Uint8Array | Value[] | { [key: string]: Value };
-/** What can be stored. Strings are constants that are replaced as a whole, unless wrapped in Text. */
+/**
+ * What can be stored. Strings are constants that are replaced as a whole, unless wrapped in Text. Objects
+ * have to be plain: a Date, a Map and other instances of classes cause an error.
+ */
 export type Input = Value | Text | Input[] | { [key: string]: Input };
 
 /** A string that several people can edit at the same time. */
@@ -58,7 +66,7 @@ export interface SessionOptions {
   rev?: number;
   /** Must be new for every session; random by default. */
   sessionId?: number | string;
-  /** Milliseconds after which silent peers disappear. */
+  /** Milliseconds after which silent peers disappear, or Infinity. */
   presenceTtl?: number;
 }
 
