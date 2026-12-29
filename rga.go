@@ -43,6 +43,19 @@ func (c *RGAChunk[T]) containsID(id ID) bool {
 	return c.overlaps(id, 1)
 }
 
+// Slice returns the data of elements [from, to), counted from the start of a
+// live chunk. The result may share memory with the chunk.
+func (c *RGAChunk[T]) Slice(from, to int) T {
+	data := c.Data
+	if to < c.Span {
+		data, _ = splitData(data, to)
+	}
+	if from > 0 {
+		_, data = splitData(data, from)
+	}
+	return data
+}
+
 // RGAInsertStr inserts text into an RGA-String node following the RGA insertion algorithm.
 // node is the str node ID, ref is the ID of the element after which to insert,
 // opID is the ID of the first inserted element, and data is the text to insert.
