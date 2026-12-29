@@ -6,8 +6,8 @@ A Go implementation of the [JSON CRDT specification](https://jsonjoy.com/specs/j
 
 - Full JSON CRDT node type support: `con`, `val`, `obj`, `vec`, `str`, `bin`, `arr`
 - Conflict-free merging using Last-Write-Wins (LWW) for registers/objects and RGA for sequences
-- Array element updates via `upd_arr` (in-place reference updates)
-- Atomic patch application with automatic rollback on failure
+- Array element updates via `upd_arr` (last-write-wins per element; [extension](#the-upd_arr-extension))
+- Atomic patch application: an invalid patch is rejected before anything changes
 - Idempotent patch application — applying the same patch multiple times is safe
 - High-level `Document` API and a lower-level `Model` API for advanced use
 - Compact and binary patch codecs for patch transport
@@ -41,6 +41,10 @@ id := crdt.NewID(0x10000, 1) // session 65536, sequence 1
 | `str` | Collaborative UTF-16 string | RGA |
 | `bin` | Collaborative binary data | RGA |
 | `arr` | Collaborative array | RGA |
+
+### The `upd_arr` extension
+
+`upd_arr` (opcode 15, `ArrUpdate`) is not part of the JSON CRDT specification. It treats an array element as a last-write-wins register: as for `val`, `obj` and `vec`, the value with the greater ID wins, so an element cannot be pointed back at an older node. To stay within the specification, insert `val` nodes as array elements and update those instead.
 
 ### Patches
 
@@ -152,7 +156,7 @@ patch := crdt.NewPatchFromClock(m.Clock, []crdt.Operation{
 })
 
 if err := m.Apply(patch); err != nil {
-    // patch was rolled back automatically
+    // the patch was invalid and nothing was applied
     log.Fatal(err)
 }
 
@@ -168,4 +172,5 @@ fmt.Println(m.View()) // hello
 
 ```bash
 go test ./...
+go test -run xxx -fuzz FuzzConvergence -fuzztime 60s .   # randomized convergence
 ```

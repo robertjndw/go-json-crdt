@@ -72,7 +72,7 @@ type VecEntry struct {
 func (op *Operation) Span() int {
 	switch op.Op {
 	case OpInsStr:
-		return utf16Len(op.StrData)
+		return utf16Len(toValidUTF8(op.StrData))
 	case OpInsBin:
 		return len(op.BinData)
 	case OpInsArr:

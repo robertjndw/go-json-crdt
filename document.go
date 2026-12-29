@@ -116,15 +116,34 @@ func (d *Document) ObjSet(objID ID, key string, value any) (*Patch, error) {
 	return patch, nil
 }
 
-// ObjSetNode sets a key in an object node to reference another node.
+// checkLink returns an error if a reference from parent to child would be ignored,
+// or lead nowhere and beat all later ones. current is what it is going to replace,
+// or ZeroID.
+func (d *Document) checkLink(parent, child, current ID) error {
+	if !d.model.Index.Has(child) {
+		return fmt.Errorf("node %v: %w", child, ErrNodeNotFound)
+	}
+	if !child.GreaterThan(parent) || current.GreaterThan(child) {
+		return fmt.Errorf("node %v: %w", child, ErrNodeTooOld)
+	}
+	return nil
+}
+
+// ObjSetNode sets a key in an object node to reference another node, which must
+// be younger than the object and the current value.
 // Returns the patch that was applied.
 func (d *Document) ObjSetNode(objID ID, key string, nodeID ID) (*Patch, error) {
 	n := d.model.Index.Get(objID)
 	if n == nil {
 		return nil, fmt.Errorf("obj node %v not found: %w", objID, ErrNodeNotFound)
 	}
-	if _, ok := n.(*ObjNode); !ok {
+	obj, ok := n.(*ObjNode)
+	if !ok {
 		return nil, fmt.Errorf("node %v is not an obj node: %w", objID, ErrWrongNodeType)
+	}
+
+	if err := d.checkLink(objID, nodeID, obj.Map[key]); err != nil {
+		return nil, err
 	}
 
 	clock := d.model.Clock
@@ -250,7 +269,8 @@ func (d *Document) StrDelete(strID ID, spans []IDSpan) (*Patch, error) {
 
 // ArrInsert inserts elements into an array node after the given reference.
 // If ref is the arr node's own ID, elements are inserted at the beginning.
-// nodeIDs are the IDs of nodes to insert as array elements.
+// nodeIDs are the IDs of nodes to insert as array elements. They must be younger
+// than the array.
 func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 	n := d.model.Index.Get(arrID)
 	if n == nil {
@@ -263,6 +283,11 @@ func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 	if len(nodeIDs) == 0 {
 		return nil, ErrEmptyInput
 	}
+	for _, id := range nodeIDs {
+		if err := d.checkLink(arrID, id, ZeroID); err != nil {
+			return nil, err
+		}
+	}
 	clock := d.model.Clock
 	insOp := InsArrOp(arrID, ref, nodeIDs)
 	patch := NewPatchFromClock(clock, []Operation{insOp})
@@ -273,14 +298,26 @@ func (d *Document) ArrInsert(arrID ID, ref ID, nodeIDs []ID) (*Patch, error) {
 }
 
 // ArrUpdate updates an existing array element identified by ref.
-// ref must be the element ID inside the array RGA sequence.
+// ref must be the element ID inside the array RGA sequence; if there is no such
+// element, or it was deleted, nothing changes. valueID must be younger than the
+// array and the current value.
 func (d *Document) ArrUpdate(arrID ID, ref ID, valueID ID) (*Patch, error) {
 	n := d.model.Index.Get(arrID)
 	if n == nil {
 		return nil, fmt.Errorf("arr node %v not found: %w", arrID, ErrNodeNotFound)
 	}
-	if _, ok := n.(*ArrNode); !ok {
+	arr, ok := n.(*ArrNode)
+	if !ok {
 		return nil, fmt.Errorf("node %v is not an arr node: %w", arrID, ErrWrongNodeType)
+	}
+	current := ZeroID
+	for _, c := range arr.Chunks {
+		if !c.IsDeleted && c.containsID(ref) {
+			current = c.Data[ref.Seq-c.ID.Seq]
+		}
+	}
+	if err := d.checkLink(arrID, valueID, current); err != nil {
+		return nil, err
 	}
 
 	clock := d.model.Clock
@@ -387,7 +424,8 @@ func (d *Document) VecSet(vecID ID, index int, value any) (*Patch, error) {
 	return patch, nil
 }
 
-// VecSetNode sets an index in a vector node to reference another node.
+// VecSetNode sets an index in a vector node to reference another node, which must
+// be younger than the vector and the current value.
 // Returns the patch that was applied.
 func (d *Document) VecSetNode(vecID ID, index int, nodeID ID) (*Patch, error) {
 	n := d.model.Index.Get(vecID)
@@ -399,6 +437,9 @@ func (d *Document) VecSetNode(vecID ID, index int, nodeID ID) (*Patch, error) {
 	}
 	if index < 0 || index > 255 {
 		return nil, fmt.Errorf("index %d: %w", index, ErrIndexOutOfRange)
+	}
+	if err := d.checkLink(vecID, nodeID, n.(*VecNode).Map[index]); err != nil {
+		return nil, err
 	}
 	clock := d.model.Clock
 	insOp := InsVecOp(vecID, []VecEntry{{Index: index, Value: nodeID}})

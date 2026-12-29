@@ -1,5 +1,11 @@
 package crdt
 
+import (
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
 // Undefined is a sentinel type representing the JSON CRDT "undefined" value.
 // It is distinct from JSON null, which is represented by Go's nil.
 // Use IsUndefined() to test whether a View() result is undefined.
@@ -17,34 +23,104 @@ func IsUndefined(v any) bool {
 
 // utf16Len returns the number of UTF-16 code units needed to encode a Go string.
 // Characters outside the Basic Multilingual Plane (U+10000 and above) require
-// two UTF-16 code units (a surrogate pair).
+// two UTF-16 code units (a surrogate pair). A lone surrogate half (see
+// RGAChunk) counts as one.
 func utf16Len(s string) int {
 	n := 0
-	for _, r := range s {
-		if r >= 0x10000 {
-			n += 2
-		} else {
-			n++
-		}
+	for i := 0; i < len(s); {
+		size, units := utf16Width(s[i:])
+		i += size
+		n += units
 	}
 	return n
 }
 
+// utf16Width returns the size in bytes and in UTF-16 code units of the first
+// character of a non-empty string.
+func utf16Width(s string) (size, units int) {
+	if s[0] < utf8.RuneSelf {
+		return 1, 1
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if r >= 0x10000 {
+		return size, 2
+	}
+	if size == 1 && surrogateAt(s) != 0 {
+		return 3, 1
+	}
+	return size, 1
+}
+
+// surrogateAt returns the lone surrogate half encoded at the start of s, or 0.
+func surrogateAt(s string) rune {
+	if len(s) < 3 || s[0] != 0xED || s[1] < 0xA0 || s[1] > 0xBF || s[2]&0xC0 != 0x80 {
+		return 0
+	}
+	return 0xD000 | rune(s[1]&0x3F)<<6 | rune(s[2]&0x3F)
+}
+
+// encodeSurrogate is the inverse of surrogateAt.
+func encodeSurrogate(r rune) string {
+	return string([]byte{0xED, 0x80 | byte(r>>6)&0x3F, 0x80 | byte(r)&0x3F})
+}
+
 // splitStringAtUTF16Offset splits a Go string at the given UTF-16 code unit offset.
-// Returns the left and right parts of the string.
+// Returns the left and right parts of the string. Splitting inside a surrogate
+// pair leaves one half on each side; joinStrings restores the character.
 func splitStringAtUTF16Offset(s string, utf16Offset int) (string, string) {
-	count := 0
-	for i, r := range s {
-		if count == utf16Offset {
+	for i := 0; i < len(s); {
+		if utf16Offset == 0 {
 			return s[:i], s[i:]
 		}
-		if r >= 0x10000 {
-			count += 2
-		} else {
-			count++
+		size, units := utf16Width(s[i:])
+		if units > utf16Offset {
+			r, _ := utf8.DecodeRuneInString(s[i:])
+			hi, lo := utf16.EncodeRune(r)
+			return s[:i] + encodeSurrogate(hi), encodeSurrogate(lo) + s[i+size:]
 		}
+		utf16Offset -= units
+		i += size
 	}
 	return s, ""
+}
+
+// joinStrings concatenates two strings, recombining a surrogate pair that was
+// split across them.
+func joinStrings(l, r string) string {
+	if n := len(l); n >= 3 {
+		if c := utf16.DecodeRune(surrogateAt(l[n-3:]), surrogateAt(r)); c != utf8.RuneError {
+			return l[:n-3] + string(c) + r[3:]
+		}
+	}
+	return l + r
+}
+
+// replaceLoneSurrogates replaces each lone surrogate half by U+FFFD, which also
+// is one UTF-16 code unit long, so offsets are unaffected.
+func replaceLoneSurrogates(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		size, _ := utf16Width(s[i:])
+		if surrogateAt(s[i:]) != 0 {
+			b.WriteRune(utf8.RuneError)
+		} else {
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// toValidUTF8 replaces every invalid byte by U+FFFD, exactly like encoding/json
+// does, so that a patch has the same effect before and after serialization.
+func toValidUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return string([]rune(s))
 }
 
 // Node is the interface that all JSON CRDT node types implement.
@@ -237,13 +313,22 @@ func NewStrNode(id ID) *StrNode {
 func (n *StrNode) NodeID() ID       { return n.ID }
 func (n *StrNode) NodeType() string { return "str" }
 func (n *StrNode) View(_ *Index) any {
-	var result string
+	var b strings.Builder
+	pending := "" // held back until it is known not to end in half a surrogate pair
 	for _, chunk := range n.Chunks {
-		if !chunk.IsDeleted {
-			result += chunk.Data
+		if chunk.IsDeleted {
+			continue
 		}
+		joined := chunk.Data
+		if surrogateAt(chunk.Data) != 0 {
+			joined = joinStrings(pending, chunk.Data)
+		} else {
+			b.WriteString(pending)
+		}
+		pending = joined
 	}
-	return result
+	b.WriteString(pending)
+	return replaceLoneSurrogates(b.String())
 }
 
 // Len returns the number of visible (non-deleted) UTF-16 code units.
@@ -251,7 +336,7 @@ func (n *StrNode) Len() int {
 	count := 0
 	for _, chunk := range n.Chunks {
 		if !chunk.IsDeleted {
-			count += utf16Len(chunk.Data)
+			count += chunk.Span
 		}
 	}
 	return count
