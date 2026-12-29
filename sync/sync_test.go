@@ -43,7 +43,7 @@ func newServer(fields ...string) (*ServerSession, map[string]crdt.ID) {
 
 func connect(s *ServerSession, session uint64) *ClientSession {
 	m, rev := s.Snapshot()
-	return NewClientSession(session, m, rev)
+	return must(NewClientSession(session, m, rev))
 }
 
 func text(id crdt.ID, offset, del int, insert string) func(tx *crdt.Tx) error {
@@ -341,7 +341,7 @@ func TestSnapshotKeepsNodesInUse(t *testing.T) {
 	raw := must(crdt.MarshalModelVerbose(m))
 	decode := func() *crdt.Model { return must(crdt.UnmarshalModelVerbose(raw, crdt.SessionServer)) }
 	restarted := must(NewServerSession(decode(), rev))
-	b := NewClientSession(sid+1, decode(), rev)
+	b := must(NewClientSession(sid+1, decode(), rev))
 
 	root := m.Root.Value
 	link := a.mustEdit(func(tx *crdt.Tx) error {
@@ -362,15 +362,25 @@ func TestSubmitRejectsMalformedPatches(t *testing.T) {
 	badID.Ops[1].ID.Seq++
 	deepMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
 	deepMeta.Meta = map[string]any{"a": nested(maxNesting)}
+	con := func(v any) *crdt.Patch {
+		return crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.NewConOp(v)})
+	}
+	nanMeta := crdt.NewPatch(crdt.NewID(sid, 100), op())
+	nanMeta.Meta = []any{math.NaN()}
 	cases := map[string]*crdt.Patch{
-		"nil":            nil,
-		"empty":          {ID: crdt.NewID(sid, 100)},
-		"server session": crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
-		"system session": crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
-		"huge session":   crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
-		"exhausts clock": crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
-		"endless nop":    crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.NopOp(math.MaxInt)}, 3)), // more than maxLead even on 32-bit platforms
-		"too many ops":   crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
+		"NaN":                    con(math.NaN()),
+		"nested infinity":        con(map[string]any{"a": []any{float32(math.Inf(-1))}}),
+		"NaN metadata":           nanMeta,
+		"timestamp far ahead":    con(crdt.NewID(sid, 1<<33)),
+		"timestamp huge session": con(crdt.NewID(1<<53, 1)),
+		"nil":                    nil,
+		"empty":                  {ID: crdt.NewID(sid, 100)},
+		"server session":         crdt.NewPatch(crdt.NewID(crdt.SessionServer, 100), op()),
+		"system session":         crdt.NewPatch(crdt.NewID(crdt.SessionSystem, 100), op()),
+		"huge session":           crdt.NewPatch(crdt.NewID(1<<53, 100), op()),
+		"exhausts clock":         crdt.NewPatch(crdt.NewID(sid, 1<<52), op()),
+		"endless nop":            crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.NopOp(math.MaxInt)}, 3)), // more than maxLead even on 32-bit platforms
+		"too many ops":           crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{crdt.InsStrOp(id["x"], id["x"], "")}, maxOps+1)),
 		"too many spans": crdt.NewPatch(crdt.NewID(sid, 100), slices.Repeat([]crdt.Operation{
 			crdt.DelOp(id["x"], make([]crdt.IDSpan, maxItems/2))}, 3)),
 		"too many entries": crdt.NewPatch(crdt.NewID(sid, 100), []crdt.Operation{crdt.InsObjOp(id["x"], make([]crdt.ObjEntry, maxItems+1))}),
@@ -577,6 +587,43 @@ func TestResync(t *testing.T) {
 	must(a.Receive(must(submitTo(server, mine, nil))))
 	if !reflect.DeepEqual(a.View(), server.View()) || len(a.Pending()) != 0 {
 		t.Errorf("got %v, want %v", a.View(), server.View())
+	}
+}
+
+// A few hundred bytes whose view would have 2^40 entries.
+func TestViewBombsAreRefused(t *testing.T) {
+	doc := crdt.NewDocument(sid)
+	must(doc.Transaction(func(tx *crdt.Tx) error {
+		node := tx.Obj()
+		tx.SetVal(crdt.ZeroID, node)
+		for range 40 {
+			next := tx.Obj()
+			tx.SetObj(node, []crdt.ObjEntry{{Key: "a", Value: next}, {Key: "b", Value: next}})
+			node = next
+		}
+		return nil
+	}))
+	for _, codec := range []crdt.ModelCodec{crdt.SpecBinaryModelCodec{}, crdt.SpecCompactModelCodec{}, crdt.VerboseJSONModelCodec{}} {
+		bomb := func() *crdt.Model {
+			return must(codec.Decode(must(codec.Encode(doc.Model())), crdt.SessionServer))
+		}
+		if _, err := NewServerSession(bomb(), 1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: server: got %v", codec, err)
+		}
+		if _, err := NewClientSession(sid+1, bomb(), 1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: client: got %v", codec, err)
+		}
+		server, id := newServer("x")
+		c := connect(server, sid+1)
+		p := c.mustEdit(text(id["x"], 0, 0, "unsent"))
+		before, rev := c.View(), c.Rev()
+		if err := c.Resync(bomb(), rev+1); !errors.Is(err, observe.ErrTooComplex) {
+			t.Errorf("%T: resync: got %v", codec, err)
+		}
+		if !reflect.DeepEqual(c.View(), before) || c.Rev() != rev || len(c.Pending()) != 1 {
+			t.Errorf("%T: failed resync changed the client: %v at %d", codec, c.View(), c.Rev())
+		}
+		must(c.Receive(must(submitTo(server, p, nil))))
 	}
 }
 
@@ -949,5 +996,21 @@ func TestRejectLongText(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second { // about 2 ms
 		t.Errorf("took %v", took)
+	}
+}
+
+// Whatever a server accepts, it must be able to store, load and continue.
+func TestAcceptedTimestampsSurviveRestart(t *testing.T) {
+	for _, codec := range []crdt.ModelCodec{crdt.SpecBinaryModelCodec{}, crdt.SpecCompactModelCodec{}, crdt.VerboseJSONModelCodec{}} {
+		server, _ := newServer("x")
+		for _, ts := range []crdt.ID{{SessionID: maxSeq, Seq: 1}, {SessionID: sid + 7, Seq: maxLead}, {Seq: 5}} {
+			m, _ := server.Snapshot()
+			p := crdt.NewPatch(crdt.NewID(sid, m.Clock.Seq), []crdt.Operation{crdt.NewConOp(ts)})
+			must(server.Submit(sid, p, nil, nil))
+		}
+		m, rev := server.Snapshot()
+		restarted := must(NewServerSession(must(codec.Decode(must(codec.Encode(m)), crdt.SessionServer)), rev))
+		id := connect(restarted, sid+1).Model().Clock.CurrentID()
+		must(restarted.Submit(sid+1, crdt.NewPatch(id, []crdt.Operation{crdt.NewObjOp()}), nil, nil))
 	}
 }

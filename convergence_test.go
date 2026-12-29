@@ -414,17 +414,12 @@ func checkConvergence(t *testing.T, data []byte) {
 		}
 	}
 
-	// A snapshot restored under another session is the same document.
-	raw, err := MarshalModelVerbose(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := UnmarshalModelVerbose(raw, MinSessionID+99)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := dumpModel(restored); got != wantDump {
-		t.Fatalf("snapshot round trip changed the state\ngot  %s\nwant %s", got, wantDump)
+	if len(data)%8 == 0 { // takes much longer than the simulation
+		patches := make([]*Patch, len(s.log))
+		for i, e := range s.log {
+			patches[i] = e.patch
+		}
+		checkCodecs(t, want, patches, patchCodecs[:3]) // the last one only wraps another
 	}
 }
 

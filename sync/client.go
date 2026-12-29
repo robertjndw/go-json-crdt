@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"fmt"
 	"slices"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -24,10 +25,16 @@ type ClientSession struct {
 // the given revision and takes ownership of it. Every session needs a new,
 // random session ID: reusing one, even after a restart of the same client, can
 // assign IDs a second time.
-func NewClientSession(sessionID uint64, snapshot *crdt.Model, rev uint64) *ClientSession {
+//
+// It fails with observe.ErrTooComplex if just reading the snapshot could exhaust
+// the memory, see observe.PathIndex.Check.
+func NewClientSession(sessionID uint64, snapshot *crdt.Model, rev uint64) (*ClientSession, error) {
 	c := &ClientSession{confirmed: snapshot, rev: rev, early: make(map[uint64]*crdt.Patch)}
 	c.setLocal(crdt.NewDocumentFromModel(snapshot).Fork(sessionID))
-	return c
+	if err := c.index.Check(); err != nil {
+		return nil, fmt.Errorf("sync: snapshot: %w", err)
+	}
+	return c, nil
 }
 
 func (c *ClientSession) setLocal(doc *crdt.Document) {
@@ -134,10 +141,14 @@ func (c *ClientSession) Reject(id crdt.ID) ([]*crdt.Patch, error) {
 // Resync replaces the confirmed state by a new snapshot, after commits were
 // missed. Pending patches are kept and should be sent again. The view has to be
 // read again. A snapshot that is older than the current state is ignored: the
-// missing commits have arrived in the meantime.
+// missing commits have arrived in the meantime. One that NewClientSession would
+// refuse is an error, and changes nothing.
 func (c *ClientSession) Resync(snapshot *crdt.Model, rev uint64) error {
 	if rev < c.rev {
 		return nil
+	}
+	if err := observe.NewPathIndex(snapshot).Check(); err != nil {
+		return fmt.Errorf("sync: snapshot: %w", err)
 	}
 	c.confirmed, c.rev = snapshot, rev
 	for early := range c.early {

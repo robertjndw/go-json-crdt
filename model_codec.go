@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 )
 
@@ -31,20 +30,19 @@ import (
 
 // EncodeModelVerbose encodes a Model into a verbose structural JSON map.
 func EncodeModelVerbose(m *Model) (map[string]any, error) {
+	if m == nil {
+		return nil, ErrNilModel
+	}
+	if err := checkConstants(m, ErrNotEncodable); err != nil {
+		return nil, err
+	}
 	visited := make(map[ID]bool)
 	result := map[string]any{
 		"time": encodeModelClock(m),
 		"root": encodeNodeVerbose(m.Root, m.Index, visited),
 	}
-	var ids []ID
-	for id := range m.Index.nodes {
-		if !visited[id] {
-			ids = append(ids, id)
-		}
-	}
-	slices.SortFunc(ids, ID.Compare) // parents before children
 	var detached []any
-	for _, id := range ids {
+	for _, id := range detachedNodes(m, visited) {
 		if !visited[id] {
 			detached = append(detached, encodeNodeVerbose(m.Index.Get(id), m.Index, visited))
 		}
@@ -61,17 +59,25 @@ func EncodeModelVerbose(m *Model) (map[string]any, error) {
 // server model.
 func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 	if sessionID != SessionServer && sessionID < MinSessionID {
-		return nil, fmt.Errorf("session ID %d is reserved", sessionID)
+		return nil, fmt.Errorf("%w: %d", ErrReservedSession, sessionID)
 	}
-	m := NewServerModel(1)
-	m.Clock.SessionID = sessionID
 
 	// Decode clock vector
+	var clocks []ID
 	if timeRaw, ok := data["time"]; ok {
-		if err := decodeModelClock(m, timeRaw); err != nil {
-			return nil, fmt.Errorf("decode time: %w", err)
+		arr, ok := timeRaw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("time must be an array")
+		}
+		for _, raw := range arr {
+			id, err := decodeVerboseID(raw)
+			if err != nil {
+				return nil, fmt.Errorf("decode time: %w", err)
+			}
+			clocks = append(clocks, id)
 		}
 	}
+	m := newDecodedModel(sessionID, clocks)
 
 	// Decode root
 	rootRaw, ok := data["root"]
@@ -104,6 +110,9 @@ func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 			}
 		}
 	}
+	if err := checkConstants(m, ErrInvalidEncoding); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -125,6 +134,38 @@ func UnmarshalModelVerbose(data []byte, sessionID uint64) (*Model, error) {
 	return DecodeModelVerbose(verbose, sessionID)
 }
 
+// checkConstants returns err if there is a constant that is nested more deeply than
+// the binary format allows. Reading it could overflow the stack.
+func checkConstants(m *Model, err error) error {
+	for _, node := range m.Index.nodes {
+		if n, ok := node.(*ConNode); ok && tooDeep(n.Value, 0) {
+			return err
+		}
+	}
+	return nil
+}
+
+func tooDeep(v any, depth int) bool {
+	if depth > maxCBORNesting {
+		return true
+	}
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			if tooDeep(item, depth+1) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if tooDeep(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func encodeModelClock(m *Model) []any {
 	clocks := []any{
 		[]any{m.Clock.SessionID, m.Clock.Seq},
@@ -140,43 +181,6 @@ func encodeModelClock(m *Model) []any {
 		}
 	}
 	return clocks
-}
-
-func decodeModelClock(m *Model, raw any) error {
-	arr, ok := raw.([]any)
-	if !ok {
-		return fmt.Errorf("time must be an array")
-	}
-	if len(arr) == 0 {
-		return nil
-	}
-	// The first entry is the encoding session's own clock, i.e. the next unused
-	// sequence number. The others are the last observed one of each peer.
-	for i, entry := range arr {
-		tuple, ok := entry.([]any)
-		if !ok || len(tuple) != 2 {
-			return fmt.Errorf("invalid clock entry %d", i)
-		}
-		sid, err := asUint64(tuple[0])
-		if err != nil {
-			return err
-		}
-		seq, err := asUint64(tuple[1])
-		if err != nil {
-			return err
-		}
-		if i == 0 {
-			if seq == 0 {
-				continue
-			}
-			seq--
-		}
-		m.Clock.Observe(NewID(sid, seq))
-		if sid != m.Clock.SessionID && seq > m.Peers[sid] {
-			m.Peers[sid] = seq
-		}
-	}
-	return nil
 }
 
 func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]any {

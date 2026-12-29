@@ -25,6 +25,12 @@ const (
 //	  [op, ...],
 //	  ...
 //	]
+//
+// IDs are always written as [sid, seq], and spans as [sid, seq, length]. The
+// specification also allows a single number for IDs of the patch's own session,
+// but contradicts itself: the text calls it a distance from the patch ID, while
+// the examples use absolute sequence numbers. DecodePatchCompact reads it like the
+// examples, as earlier versions of this package have written it.
 func EncodePatchCompact(patch *Patch) ([]any, error) {
 	if patch == nil {
 		return nil, fmt.Errorf("patch is nil")
@@ -33,8 +39,7 @@ func EncodePatchCompact(patch *Patch) ([]any, error) {
 		return nil, fmt.Errorf("empty patch")
 	}
 
-	sid := patch.ID.SessionID
-	header := []any{[]any{patch.ID.SessionID, patch.ID.Seq}}
+	header := []any{encodeVerboseID(patch.ID)}
 	if patch.Meta != nil {
 		header = append(header, patch.Meta)
 	}
@@ -43,7 +48,7 @@ func EncodePatchCompact(patch *Patch) ([]any, error) {
 	result = append(result, header)
 
 	for _, op := range patch.Ops {
-		encoded, err := encodeCompactOp(sid, op)
+		encoded, err := encodeCompactOp(op)
 		if err != nil {
 			return nil, err
 		}
@@ -610,50 +615,50 @@ func decodeVerboseOp(obj map[string]any) (Operation, error) {
 	}
 }
 
-func encodeCompactOp(baseSID uint64, op Operation) ([]any, error) {
+func encodeCompactOp(op Operation) ([]any, error) {
 	switch op.Op {
 	case OpNewCon:
 		if _, ok := op.Value.(Undefined); ok {
 			return []any{int(OpNewCon)}, nil
 		}
 		if idValue, ok := op.Value.(ID); ok {
-			return []any{int(OpNewCon), encodeCompactTimestamp(baseSID, idValue), true}, nil
+			return []any{int(OpNewCon), encodeVerboseID(idValue), true}, nil
 		}
 		return []any{int(OpNewCon), encodeCompactConValue(op.Value)}, nil
 	case OpNewVal, OpNewObj, OpNewVec, OpNewStr, OpNewBin, OpNewArr:
 		return []any{int(op.Op)}, nil
 	case OpInsVal:
-		return []any{int(OpInsVal), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.InsValID)}, nil
+		return []any{int(OpInsVal), encodeVerboseID(op.Node), encodeVerboseID(op.InsValID)}, nil
 	case OpInsObj:
 		tuples := make([]any, 0, len(op.ObjEntries))
 		for _, entry := range op.ObjEntries {
-			tuples = append(tuples, []any{entry.Key, encodeCompactTimestamp(baseSID, entry.Value)})
+			tuples = append(tuples, []any{entry.Key, encodeVerboseID(entry.Value)})
 		}
-		return []any{int(OpInsObj), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
+		return []any{int(OpInsObj), encodeVerboseID(op.Node), tuples}, nil
 	case OpInsVec:
 		tuples := make([]any, 0, len(op.VecEntries))
 		for _, entry := range op.VecEntries {
-			tuples = append(tuples, []any{entry.Index, encodeCompactTimestamp(baseSID, entry.Value)})
+			tuples = append(tuples, []any{entry.Index, encodeVerboseID(entry.Value)})
 		}
-		return []any{int(OpInsVec), encodeCompactTimestamp(baseSID, op.Node), tuples}, nil
+		return []any{int(OpInsVec), encodeVerboseID(op.Node), tuples}, nil
 	case OpInsStr:
-		return []any{int(OpInsStr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), op.StrData}, nil
+		return []any{int(OpInsStr), encodeVerboseID(op.Node), encodeVerboseID(op.Ref), op.StrData}, nil
 	case OpInsBin:
-		return []any{int(OpInsBin), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), base64.StdEncoding.EncodeToString(op.BinData)}, nil
+		return []any{int(OpInsBin), encodeVerboseID(op.Node), encodeVerboseID(op.Ref), base64.StdEncoding.EncodeToString(op.BinData)}, nil
 	case OpInsArr:
 		elements := make([]any, 0, len(op.ArrData))
 		for _, id := range op.ArrData {
-			elements = append(elements, encodeCompactTimestamp(baseSID, id))
+			elements = append(elements, encodeVerboseID(id))
 		}
-		return []any{int(OpInsArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), elements}, nil
+		return []any{int(OpInsArr), encodeVerboseID(op.Node), encodeVerboseID(op.Ref), elements}, nil
 	case OpUpdArr:
-		return []any{int(OpUpdArr), encodeCompactTimestamp(baseSID, op.Node), encodeCompactTimestamp(baseSID, op.Ref), encodeCompactTimestamp(baseSID, op.UpdArrID)}, nil
+		return []any{int(OpUpdArr), encodeVerboseID(op.Node), encodeVerboseID(op.Ref), encodeVerboseID(op.UpdArrID)}, nil
 	case OpDel:
 		spans := make([]any, 0, len(op.Spans))
 		for _, span := range op.Spans {
-			spans = append(spans, []any{encodeCompactTimestamp(baseSID, span.ID), span.Length})
+			spans = append(spans, []any{span.ID.SessionID, span.ID.Seq, span.Length})
 		}
-		return []any{int(OpDel), encodeCompactTimestamp(baseSID, op.Node), spans}, nil
+		return []any{int(OpDel), encodeVerboseID(op.Node), spans}, nil
 	case OpNop:
 		return []any{int(OpNop), op.NopLen}, nil
 	default:
@@ -865,6 +870,9 @@ func decodeCompactOp(baseSID uint64, op []any) (Operation, error) {
 		spans := make([]IDSpan, 0, len(raw))
 		for _, item := range raw {
 			tuple, ok := item.([]any)
+			if ok && len(tuple) == 3 { // [sid, seq, length] as in the specification
+				tuple = []any{tuple[:2], tuple[2]}
+			}
 			if !ok || len(tuple) != 2 {
 				return Operation{}, fmt.Errorf("invalid del span")
 			}
@@ -891,13 +899,6 @@ func decodeCompactOp(baseSID uint64, op []any) (Operation, error) {
 	default:
 		return Operation{}, fmt.Errorf("unsupported opcode: %d", opcode)
 	}
-}
-
-func encodeCompactTimestamp(baseSID uint64, id ID) any {
-	if id.SessionID == baseSID {
-		return id.Seq
-	}
-	return []any{id.SessionID, id.Seq}
 }
 
 func decodeCompactTimestamp(baseSID uint64, value any) (ID, error) {
@@ -1031,8 +1032,8 @@ func asUint64(v any) (uint64, error) {
 		}
 		return uint64(x), nil
 	case float64:
-		if x < 0 {
-			return 0, fmt.Errorf("negative number")
+		if x < 0 || x >= 1<<64 {
+			return 0, fmt.Errorf("number out of range")
 		}
 		return uint64(x), nil
 	default:

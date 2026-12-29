@@ -338,13 +338,27 @@ func (x *PathIndex) InspectPatch(p *crdt.Patch) ([]Path, error) {
 	return slices.CompactFunc(out, func(a, b Path) bool { return slices.Equal(a, b) }), nil
 }
 
+// Check returns ErrTooComplex if the JSON view of the document would be vastly
+// larger than the document, or nested so deeply that reading it could overflow
+// the stack. A few hundred bytes are enough for that, so call it before anything
+// else, View in particular, after decoding a model from an untrusted source.
+// InspectPatch keeps documents within the same limits.
+func (x *PathIndex) Check() error {
+	copies, err := x.countCopies()
+	if err == nil && copies > maxCopies {
+		err = ErrTooComplex
+	}
+	return err
+}
+
 // checkComplexity follows the references that a patch adds to visible nodes, and
 // returns ErrTooComplex if anything below them would exceed the limits. This
 // matters for nodes created earlier: as long as they were not linked, nobody
 // could tell where they would end up.
 //
 // existing returns the number of paths to a node that there are already.
-// Otherwise the limit could be passed by adding a few paths at a time.
+// Otherwise the limit could be passed by adding a few paths at a time, and Check
+// would then refuse to load the document.
 //
 // nodes are those that get more paths or, as described by added, more content.
 // copies is by how many bytes this makes the view larger because of shared nodes,

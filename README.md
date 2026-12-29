@@ -10,7 +10,7 @@ A Go implementation of the [JSON CRDT specification](https://jsonjoy.com/specs/j
 - Atomic patch application: an invalid patch is rejected before anything changes
 - Idempotent patch application — applying the same patch multiple times is safe
 - High-level `Document` API and a lower-level `Model` API for advanced use
-- Compact and binary patch codecs for patch transport
+- Exchangeable codecs for patches and models, including the binary formats of the specification
 - Document forking for independent editing and later merging
 - UTF-16 aware string operations (matching the spec)
 
@@ -197,7 +197,7 @@ default:                               // undecided and unchanged, submit it aga
 commit, err = server.Edit(func(tx *crdt.Tx) error { return tx.ObjSet(objID, "title", "New") }, policy, persist)
 
 // Client
-client := sync.NewClientSession(sessionID, snapshot, rev)
+client, err := sync.NewClientSession(sessionID, snapshot, rev)
 patch, events, err := client.Edit(func(tx *crdt.Tx) error { return tx.StrInsertAt(strID, 0, "Hi") })
 events, err = client.Receive(commit)      // remote patch or confirmation of an own one
 discarded, err := client.Reject(patch.ID) // also drops edits that build on the patch
@@ -208,6 +208,8 @@ After a restart, load the last snapshot and pass the commits that you have store
 **Snapshots contain old values.** Replaced and deleted values stay in the document, because patches under way may still refer to them. Snapshots therefore grow with the number of edits, and everybody who loads one can read what was overwritten. To get rid of old values for good, create a new document from the view.
 
 Messages may be delayed, reordered and duplicated. Every client session needs a fresh random session ID. The package documentation explains the protocol and why the server keeps the IDs assigned by clients. `CausalBuffer` and `CheckDependencies` handle out-of-order patches without a server.
+
+Nodes can be shared, so a snapshot of a few hundred bytes can have a view that exhausts the memory. Sessions refuse such documents. If you load an untrusted snapshot without a session, call `observe.NewPathIndex(model).Check()` before reading it.
 
 ### Version history
 
@@ -254,6 +256,26 @@ commit, err := server.Edit(history.Restore(old), policy, persist)
 | `ApplyPatch(patch)` | Apply a patch received from another peer |
 | `View()` | Return the current JSON-like state |
 | `Model()` | Access the underlying `Model` for low-level operations |
+
+### Codecs
+
+`PatchCodec` and `ModelCodec` turn patches and complete documents into bytes. Choose one per connection or table; nothing else in this module depends on the format.
+
+| Codec | Format | Keystroke | Document with 50 KB of text |
+|-------|--------|----------:|----------------------------:|
+| `SpecBinaryPatchCodec`, `SpecBinaryModelCodec` | Binary format of the specification | 25 B | 89 KB |
+| `CompactJSONPatchCodec`, `SpecCompactModelCodec` | Compact JSON of the specification | 82 B | 160 KB |
+| `VerboseJSONPatchCodec`, `VerboseJSONModelCodec` | Readable JSON | 127 B | 276 KB |
+| `ZlibCompactPatchCodec` | Compressed compact JSON, not in the specification | 95 B | - |
+
+```go
+var codec crdt.ModelCodec = crdt.SpecBinaryModelCodec{}
+snapshot, err := codec.Encode(doc.Model())
+model, err := codec.Decode(snapshot, sessionID)
+old, err := history.Checkout(checkpoint, entries, rev, codec.Decode)
+```
+
+Only the binary format represents every constant, see the documentation of `PatchCodec` for what the others change. The functions below are the building blocks of the JSON codecs.
 
 ### Patch Codec API
 

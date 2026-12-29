@@ -37,7 +37,7 @@ package sync
 import (
 	"errors"
 	"fmt"
-	"slices"
+	"math"
 	gosync "sync"
 
 	crdt "github.com/robertjndw/go-json-crdt"
@@ -124,6 +124,10 @@ type decision struct {
 // model must use the server clock: create it with crdt.NewServerModel, or decode
 // a snapshot with crdt.SessionServer as session ID. The session takes ownership.
 //
+// It fails with observe.ErrTooComplex if just reading the document could exhaust
+// the memory, see observe.PathIndex.Check. Documents that a session has produced
+// always pass.
+//
 // After a restart, pass the commits that have been persisted, at least those that
 // authors may not have heard of: they are in the document already, and only serve
 // to answer patches that are submitted again. Without them, such a patch would be
@@ -132,6 +136,10 @@ type decision struct {
 func NewServerSession(m *crdt.Model, rev uint64, persisted ...Commit) (*ServerSession, error) {
 	if m.Clock.SessionID != crdt.SessionServer {
 		return nil, fmt.Errorf("sync: model belongs to session %d instead of the server", m.Clock.SessionID)
+	}
+	index := observe.NewPathIndex(m)
+	if err := index.Check(); err != nil {
+		return nil, fmt.Errorf("sync: document: %w", err)
 	}
 	decided := make(map[crdt.ID]decision, len(persisted))
 	for _, c := range persisted {
@@ -142,7 +150,7 @@ func NewServerSession(m *crdt.Model, rev uint64, persisted ...Commit) (*ServerSe
 	}
 	return &ServerSession{
 		doc:      crdt.NewDocumentFromModel(m),
-		index:    observe.NewPathIndex(m),
+		index:    index,
 		rev:      rev,
 		decided:  decided,
 		rejected: make(map[uint64][]crdt.IDSpan),
@@ -254,8 +262,8 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 	if len(p.Ops) > maxOps {
 		return fmt.Errorf("%w: %d operations", ErrInvalidPatch, len(p.Ops))
 	}
-	if tooDeep(p.Meta, 0) {
-		return fmt.Errorf("%w: metadata nested too deeply", ErrInvalidPatch)
+	if err := checkConstant(p.Meta, 0); err != nil {
+		return fmt.Errorf("%w: metadata %w", ErrInvalidPatch, err)
 	}
 	next, items := p.ID, 0
 	for i := range p.Ops {
@@ -268,8 +276,12 @@ func (s *ServerSession) validate(sessionID uint64, p *crdt.Patch) error {
 				return fmt.Errorf("%w: timespan %v of length %d", ErrInvalidPatch, s.ID, s.Length)
 			}
 		}
-		if tooDeep(op.Value, 0) {
-			return fmt.Errorf("%w: constant nested too deeply", ErrInvalidPatch)
+		if err := checkConstant(op.Value, 0); err != nil {
+			return fmt.Errorf("%w: constant %w", ErrInvalidPatch, err)
+		}
+		// Snapshots contain a clock for each session, even if it only occurs here.
+		if id, ok := op.Value.(crdt.ID); ok && (id.SessionID > maxSeq || id.Seq > min(s.doc.Model().Clock.Seq+maxLead, maxSeq)) {
+			return fmt.Errorf("%w: constant timestamp %v", ErrInvalidPatch, id)
 		}
 		if op.ID != next {
 			return fmt.Errorf("%w: operation %d has ID %v instead of %v", ErrInvalidPatch, i, op.ID, next)
@@ -297,19 +309,39 @@ func (s *ServerSession) View() any {
 	return s.doc.View()
 }
 
-func tooDeep(v any, depth int) bool {
+var (
+	errTooDeep   = errors.New("is nested too deeply")
+	errNotFinite = errors.New("contains NaN or an infinite number")
+)
+
+// checkConstant makes sure that every codec can represent a value. JSON has neither
+// NaN nor infinite numbers.
+func checkConstant(v any, depth int) error {
 	switch v := v.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return errNotFinite
+		}
+	case float32:
+		return checkConstant(float64(v), depth)
 	case []any:
-		return depth >= maxNesting || slices.ContainsFunc(v, func(item any) bool { return tooDeep(item, depth+1) })
-	case map[string]any:
 		if depth >= maxNesting {
-			return true
+			return errTooDeep
 		}
 		for _, item := range v {
-			if tooDeep(item, depth+1) {
-				return true
+			if err := checkConstant(item, depth+1); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		if depth >= maxNesting {
+			return errTooDeep
+		}
+		for _, item := range v {
+			if err := checkConstant(item, depth+1); err != nil {
+				return err
 			}
 		}
 	}
-	return false
+	return nil
 }
