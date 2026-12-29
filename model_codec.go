@@ -119,7 +119,7 @@ func MarshalModelVerbose(m *Model) ([]byte, error) {
 // UnmarshalModelVerbose deserializes verbose JSON bytes into a Model.
 func UnmarshalModelVerbose(data []byte, sessionID uint64) (*Model, error) {
 	var verbose map[string]any
-	if err := json.Unmarshal(data, &verbose); err != nil {
+	if err := unmarshalJSON(data, &verbose); err != nil {
 		return nil, err
 	}
 	return DecodeModelVerbose(verbose, sessionID)
