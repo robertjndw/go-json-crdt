@@ -1,0 +1,103 @@
+# Every change of the library on main becomes a release. The version is a patch,
+# unless a PR merged since the last release has the label "minor" or "major".
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "wasm/**"
+      - "!**_test.go"
+      - "!wasm/testdata/**"
+      - "!examples/**"
+
+permissions:
+  contents: read
+
+# One at a time, as two runs could choose the same version. GitHub may drop a
+# waiting run for a newer one, which then covers the commits of both.
+concurrency:
+  group: release
+
+jobs:
+  versioning:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # all tags, and the commits since the last one
+      - name: Determine version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(git tag --list 'v*' --sort=-v:refname)
+          latest=$(grep -Em1 '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$tags" || true)
+          commits=$(git rev-list --first-parent "${latest:+$latest..}HEAD")
+          if [ -z "$commits" ]; then
+            echo "::error::$latest already contains this commit"
+            exit 1
+          fi
+
+          # Dependabot adds "major" and "minor" for the version of the dependency.
+          labels=
+          for sha in $commits; do
+            labels+=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq \
+              '.[] | select(.merged_at and .user.login != "dependabot[bot]") | .labels[].name')$'\n'
+          done
+
+          version=${latest:-v0.0.0}
+          IFS=. read -r major minor patch <<< "${version#v}"
+          if grep -qx major <<< "$labels"; then
+            version=$((major + 1)).0.0
+          elif grep -qx minor <<< "$labels"; then
+            version=$major.$((minor + 1)).0
+          else
+            version=$major.$minor.$((patch + 1))
+          fi
+
+          # Go finds v2 and later only if the module path ends in /v2 and so on.
+          module=$(awk '$1 == "module" { print $2 }' go.mod)
+          major=${version%%.*}
+          expected=
+          if [ "$major" -ge 2 ]; then expected=/v$major; fi
+          actual=$(grep -Eo '/v[0-9]+$' <<< "$module" || true)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::v$version does not match the module path $module in go.mod"
+            exit 1
+          fi
+
+          echo "${latest:-no release} -> v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: versioning
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: [versioning, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download browser build
+        uses: actions/download-artifact@v8
+        with:
+          name: wasm
+          path: wasm
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: v${{ needs.versioning.outputs.version }}
+        run: |
+          tar -czf "go-json-crdt-wasm-$VERSION.tar.gz" -C wasm .
+          gh release create "$VERSION" "go-json-crdt-wasm-$VERSION.tar.gz" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes

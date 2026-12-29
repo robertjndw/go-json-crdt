@@ -283,7 +283,7 @@ socket.send(edit.patch);                               // for SpecBinaryPatchCod
 const events = session.receive(rev, patch);            // commit from the server
 ```
 
-`node wasm/bench.mjs` reports the size and speed of a build.
+`node wasm/bench.mjs` reports the size and speed of a build. Each [release](https://github.com/robertjndw/go-json-crdt/releases) has a finished build attached.
 
 ### Codecs
 
@@ -340,6 +340,10 @@ fmt.Println(m.View()) // hello
 
 - [JSON CRDT Specification](https://jsonjoy.com/specs/json-crdt)
 - [JSON CRDT Patch Specification](https://jsonjoy.com/specs/json-crdt-patch)
+
+## Releases
+
+Merging a change of the library into `main` runs all checks and then publishes a new patch version. For a new minor or major version, add the label `minor` or `major` to the pull request before merging it.
 
 ## Running Tests
 
