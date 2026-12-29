@@ -257,6 +257,34 @@ commit, err := server.Edit(history.Restore(old), policy, persist)
 | `View()` | Return the current JSON-like state |
 | `Model()` | Access the underlying `Model` for low-level operations |
 
+### Presence
+
+Package `presence` shares who is connected and where, separately from the document.
+
+```go
+store := presence.NewStore(30 * time.Second)
+update, err := store.Set(sessionID, presence.State{User: name, Path: path, Selection: &sel}) // send to the others
+changed, err := store.ApplyFrom(clientID, update) // server; clients use Apply
+gone := store.Prune()                             // silent for too long
+```
+
+### Browser
+
+`wasm/build.sh` compiles the client for browsers and Node, using the same merge code as the server. It needs Go only. [index.d.mts](wasm/index.d.mts) documents the API.
+
+```js
+import { load, Text } from "./dist/index.mjs";
+
+const crdt = await load();
+const session = crdt.createSession({ snapshot, rev }); // from SpecBinaryModelCodec
+const { id } = session.node(["notes"]);
+const edit = session.strInsert(id, 0, "Hi");           // { id, patch, events }
+socket.send(edit.patch);                               // for SpecBinaryPatchCodec
+const events = session.receive(rev, patch);            // commit from the server
+```
+
+`node wasm/bench.mjs` reports the size and speed of a build.
+
 ### Codecs
 
 `PatchCodec` and `ModelCodec` turn patches and complete documents into bytes. Choose one per connection or table; nothing else in this module depends on the format.
