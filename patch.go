@@ -30,7 +30,8 @@ func NewPatch(id ID, ops []Operation) *Patch {
 }
 
 // NewPatchFromClock creates a new patch using the given clock to generate IDs.
-// The clock is advanced by the total span of all operations.
+// The clock is advanced by the total span of all operations. The patch does not
+// share memory with ops.
 func NewPatchFromClock(clock *Clock, ops []Operation) *Patch {
 	startID := clock.CurrentID()
 	p := &Patch{
@@ -42,7 +43,7 @@ func NewPatchFromClock(clock *Clock, ops []Operation) *Patch {
 		p.Ops[i] = op
 		clock.Advance(uint64(op.Span()))
 	}
-	return p
+	return p.Clone()
 }
 
 // EndID returns the ID after the last operation in the patch.

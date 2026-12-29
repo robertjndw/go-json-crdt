@@ -342,6 +342,30 @@ func (n *StrNode) Len() int {
 	return count
 }
 
+// insideSurrogatePair reports whether the offset separates the two halves of a
+// visible character.
+func (n *StrNode) insideSurrogatePair(offset int) bool {
+	before := "" // live chunk that ends at the offset
+	for _, c := range n.Chunks {
+		if c.IsDeleted {
+			continue
+		}
+		if offset == 0 {
+			// Each half may be in a chunk of its own.
+			return len(before) >= 3 &&
+				utf16.DecodeRune(surrogateAt(before[len(before)-3:]), surrogateAt(c.Data)) != utf8.RuneError
+		}
+		if offset < c.Span {
+			// Only cutting a character in half produces bytes that were not there.
+			left, _ := splitStringAtUTF16Offset(c.Data, offset)
+			return !strings.HasPrefix(c.Data, left)
+		}
+		offset -= c.Span
+		before = c.Data
+	}
+	return false
+}
+
 // ---------- bin (RGA-Binary) Node ----------
 
 // BinNode represents a mutable binary blob using the RGA algorithm.

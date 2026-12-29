@@ -343,3 +343,38 @@ func rgaDelete[T any](chunks []*RGAChunk[T], spans []IDSpan) []*RGAChunk[T] {
 	}
 	return slices.Delete(chunks, end+1, last+1)
 }
+
+// rgaResolveRange translates a range of live elements into IDs: ref is the
+// element before the range (the node itself at offset 0), spans covers exactly
+// the elements inside it.
+//
+// This, like all RGA routines, scans the chunk list. BenchmarkScatteredEdits
+// (50 KB of text, 20,000 random edits, 32,000 chunks at the end) stays below
+// 100 µs per edit on average; a balanced tree is the way out if that is not enough.
+func rgaResolveRange[T any](nodeID ID, chunks []*RGAChunk[T], offset, length int) (ref ID, spans []IDSpan, err error) {
+	if offset < 0 || length < 0 {
+		return ZeroID, nil, ErrOffsetOutOfRange
+	}
+	ref = nodeID
+	for _, c := range chunks {
+		if offset == 0 && length == 0 {
+			break
+		}
+		if c.IsDeleted {
+			continue
+		}
+		skip := min(offset, c.Span)
+		if skip > 0 {
+			offset -= skip
+			ref = c.ID.Tick(uint64(skip - 1))
+		}
+		if take := min(length, c.Span-skip); take > 0 {
+			length -= take
+			spans = append(spans, IDSpan{ID: c.ID.Tick(uint64(skip)), Length: take})
+		}
+	}
+	if offset > 0 || length > 0 {
+		return ZeroID, nil, ErrOffsetOutOfRange
+	}
+	return ref, normalizeSpans(spans), nil
+}
