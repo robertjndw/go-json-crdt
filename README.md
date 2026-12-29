@@ -135,6 +135,21 @@ root := tx.JSONWithOptions(value, crdt.JSONOptions{
 tx.SetVal(crdt.ZeroID, root)
 ```
 
+### Cursors and selections
+
+An `Anchor` is a position that survives concurrent edits, including the deletion of the text around it. Any replica can turn it back into an offset.
+
+```go
+str := doc.Model().Index.Get(strID)
+sel, err := crdt.SelectionAt(str, input.SelectionStart, input.SelectionEnd) // equal offsets: a caret
+raw, _ := sel.MarshalBinary()                                               // or json.Marshal
+
+// later, or on another replica
+start, end, ok := crdt.ResolveSelection(str, sel)
+```
+
+`AnchorAt` and `ResolveAnchor` work on single positions. `BiasLeft` sticks to the character before the position, `BiasRight` to the one after it.
+
 ### Document API Reference
 
 | Method | Description |
