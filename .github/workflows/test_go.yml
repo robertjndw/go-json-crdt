@@ -22,6 +22,8 @@ jobs:
         run: go mod download
       - name: Test with Go
         run: go test ./... -json > TestResults.json
+      - name: Check that it compiles for 32-bit platforms
+        run: GOARCH=386 go vet ./...
       - name: Upload Go test results
         uses: actions/upload-artifact@v7
         with:

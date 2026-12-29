@@ -2,6 +2,7 @@ package crdt
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -278,9 +279,9 @@ type IDSpan struct {
 	Length int
 }
 
-// normalizeSpans returns the same set of IDs as the fewest possible spans,
+// NormalizeSpans returns the same set of IDs as the fewest possible spans,
 // sorted by session and sequence number.
-func normalizeSpans(spans []IDSpan) []IDSpan {
+func NormalizeSpans(spans []IDSpan) []IDSpan {
 	sorted := make([]IDSpan, 0, len(spans))
 	for _, s := range spans {
 		if s.Length > 0 {
@@ -292,10 +293,20 @@ func normalizeSpans(spans []IDSpan) []IDSpan {
 	})
 	out := sorted[:0]
 	for _, s := range sorted {
-		if n := len(out); n > 0 && out[n-1].ID.SessionID == s.ID.SessionID &&
-			s.ID.Seq <= out[n-1].ID.Seq+uint64(out[n-1].Length) {
-			out[n-1].Length = max(out[n-1].Length, int(s.ID.Seq-out[n-1].ID.Seq)+s.Length)
-			continue
+		if n := len(out); n > 0 && out[n-1].ID.SessionID == s.ID.SessionID {
+			last := &out[n-1]
+			lastEnd, end := last.ID.Seq+uint64(last.Length), s.ID.Seq+uint64(s.Length)
+			if end <= lastEnd {
+				continue
+			}
+			if s.ID.Seq <= lastEnd {
+				if end-last.ID.Seq <= math.MaxInt {
+					last.Length = int(end - last.ID.Seq)
+					continue
+				}
+				// Too long for one span: keep only what is new.
+				s = IDSpan{ID: s.ID.Tick(lastEnd - s.ID.Seq), Length: int(end - lastEnd)}
+			}
 		}
 		out = append(out, s)
 	}
@@ -307,10 +318,10 @@ func normalizeSpans(spans []IDSpan) []IDSpan {
 // session can insert later text before its earlier text), so each chunk is
 // intersected with the spans independently.
 func rgaDelete[T any](chunks []*RGAChunk[T], spans []IDSpan) []*RGAChunk[T] {
-	spans = normalizeSpans(spans)
-	remaining := 0 // covered elements not seen yet
+	spans = NormalizeSpans(spans)
+	remaining := uint64(0) // covered elements not seen yet, or a very large number
 	for _, s := range spans {
-		remaining += s.Length
+		remaining = min(remaining+uint64(s.Length), 1<<62) // must not overflow
 	}
 	first, last := len(chunks), -1 // range of chunks that changed
 	for i := 0; i < len(chunks) && remaining > 0; i++ {
@@ -334,7 +345,7 @@ func rgaDelete[T any](chunks []*RGAChunk[T], spans []IDSpan) []*RGAChunk[T] {
 		if end < c.ID.Seq+uint64(c.Span) {
 			chunks = splitChunkAt(chunks, i, int(end-c.ID.Seq))
 		}
-		remaining -= c.Span
+		remaining -= uint64(c.Span)
 		var zero T
 		c.IsDeleted, c.Data = true, zero
 		first, last = min(first, i), i
@@ -389,5 +400,5 @@ func rgaResolveRange[T any](nodeID ID, chunks []*RGAChunk[T], offset, length int
 	if offset > 0 || length > 0 {
 		return ZeroID, nil, ErrOffsetOutOfRange
 	}
-	return ref, normalizeSpans(spans), nil
+	return ref, NormalizeSpans(spans), nil
 }

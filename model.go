@@ -1,7 +1,5 @@
 package crdt
 
-import "fmt"
-
 // Model represents a JSON CRDT document model. It contains the root node,
 // the node index, the logical clock, and provides the apply method for
 // applying patches.
@@ -64,6 +62,24 @@ func NewServerModel(startTime uint64) *Model {
 	}
 }
 
+// Clone returns an independent copy of the model with the same session ID and
+// clock. Hooks are not copied, and Tick restarts at zero.
+func (m *Model) Clone() *Model {
+	c := &Model{
+		Root:  &ValNode{ID: m.Root.ID, Value: m.Root.Value},
+		Index: &Index{nodes: make(map[ID]Node, m.Index.Len())},
+		Clock: &Clock{SessionID: m.Clock.SessionID, Seq: m.Clock.Seq},
+		Peers: make(map[uint64]uint64, len(m.Peers)),
+	}
+	for id, node := range m.Index.nodes {
+		c.Index.nodes[id] = cloneNode(node)
+	}
+	for sid, seq := range m.Peers {
+		c.Peers[sid] = seq
+	}
+	return c
+}
+
 // View returns the JSON-like view of the document.
 func (m *Model) View() any {
 	return m.Root.View(m.Index)
@@ -75,13 +91,8 @@ func (m *Model) View() any {
 // Apply is idempotent - applying the same patch multiple times produces
 // the same result.
 func (m *Model) Apply(patch *Patch) error {
-	if patch == nil {
-		return ErrNilPatch
-	}
-	for _, op := range patch.Ops {
-		if opName(op.Op) == "unknown" {
-			return fmt.Errorf("applying op (ID %s): unknown operation type: %d", op.ID.String(), op.Op)
-		}
+	if err := patch.Validate(); err != nil {
+		return err
 	}
 
 	if m.OnBeforePatch != nil {

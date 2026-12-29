@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -14,14 +15,42 @@ import (
 //
 //	{
 //	  "time": [[sid, seq], ...],
-//	  "root": { "type": "val", "id": [0, 0], "value": {...} }
+//	  "root": { "type": "val", "id": [0, 0], "value": {...} },
+//	  "detached": [{...}, ...]
 //	}
+//
+// "detached" is an extension to the specification and absent if empty. It holds
+// the nodes that cannot be reached from the root: created but not linked yet, or
+// replaced. Patches that are still under way may refer to them, and nobody knows
+// when the last one has arrived. Snapshots therefore grow with every value that
+// was ever written.
+//
+// WARNING: whoever can read a snapshot can also read replaced and deleted values.
+// Only elements that were deleted from a str or bin node are really gone. To get
+// rid of old values for good, create a new document from the view.
 
 // EncodeModelVerbose encodes a Model into a verbose structural JSON map.
 func EncodeModelVerbose(m *Model) (map[string]any, error) {
+	visited := make(map[ID]bool)
 	result := map[string]any{
 		"time": encodeModelClock(m),
-		"root": encodeNodeVerbose(m.Root, m.Index, make(map[ID]bool)),
+		"root": encodeNodeVerbose(m.Root, m.Index, visited),
+	}
+	var ids []ID
+	for id := range m.Index.nodes {
+		if !visited[id] {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, ID.Compare) // parents before children
+	var detached []any
+	for _, id := range ids {
+		if !visited[id] {
+			detached = append(detached, encodeNodeVerbose(m.Index.Get(id), m.Index, visited))
+		}
+	}
+	if len(detached) > 0 {
+		result["detached"] = detached
 	}
 	return result, nil
 }
@@ -63,6 +92,18 @@ func DecodeModelVerbose(data map[string]any, sessionID uint64) (*Model, error) {
 		return nil, fmt.Errorf("root must be a val node")
 	}
 	m.Root = valNode
+
+	if raw, ok := data["detached"]; ok {
+		nodes, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("'detached' must be an array")
+		}
+		for _, node := range nodes {
+			if _, err := decodeChildVerbose(ZeroID, node, m.Index); err != nil {
+				return nil, fmt.Errorf("decode detached: %w", err)
+			}
+		}
+	}
 	return m, nil
 }
 
@@ -322,6 +363,41 @@ func encodeNodeVerbose(node Node, index *Index, visited map[ID]bool) map[string]
 	return nil
 }
 
+// decodeChildVerbose decodes a child node, or the bare ID that stands for a node
+// that did not exist when the model was encoded.
+func decodeChildVerbose(parent ID, raw any, index *Index) (ID, error) {
+	var id ID
+	if data, ok := raw.(map[string]any); ok {
+		node, err := decodeNodeVerbose(data, index)
+		if err != nil {
+			return ZeroID, err
+		}
+		id = node.NodeID()
+	} else {
+		var err error
+		if id, err = decodeVerboseID(raw); err != nil {
+			return ZeroID, err
+		}
+	}
+	// The virtual con 0.0 stands for undefined and is never in the index.
+	if id.IsZero() && !index.Has(id) {
+		return id, nil
+	}
+	// This is always the case, and rules out cycles.
+	if !id.GreaterThan(parent) {
+		return ZeroID, fmt.Errorf("node %v is older than its parent %v", id, parent)
+	}
+	return id, nil
+}
+
+func decodeSpanVerbose(raw any) (int, error) {
+	span, err := asInt(raw)
+	if err == nil && span < 0 {
+		err = fmt.Errorf("negative span")
+	}
+	return span, err
+}
+
 func decodeNodeVerbose(data map[string]any, index *Index) (Node, error) {
 	if refRaw, ok := data["ref"]; ok {
 		refID, err := decodeVerboseID(refRaw)
@@ -407,13 +483,11 @@ func decodeConNodeVerbose(id ID, data map[string]any, index *Index) (*ConNode, e
 func decodeValNodeVerbose(id ID, data map[string]any, index *Index) (*ValNode, error) {
 	node := &ValNode{ID: id}
 	if valRaw, ok := data["value"]; ok {
-		if valMap, ok := valRaw.(map[string]any); ok {
-			child, err := decodeNodeVerbose(valMap, index)
-			if err != nil {
-				return nil, fmt.Errorf("decode val child: %w", err)
-			}
-			node.Value = child.NodeID()
+		child, err := decodeChildVerbose(id, valRaw, index)
+		if err != nil {
+			return nil, fmt.Errorf("decode val child: %w", err)
 		}
+		node.Value = child
 	}
 	if !id.IsZero() {
 		index.Set(id, node)
@@ -435,15 +509,11 @@ func decodeObjNodeVerbose(id ID, data map[string]any, index *Index) (*ObjNode, e
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			childMap, ok := mapObj[key].(map[string]any)
-			if !ok {
-				return nil, fmt.Errorf("obj map value must be a node object")
-			}
-			child, err := decodeNodeVerbose(childMap, index)
+			child, err := decodeChildVerbose(id, mapObj[key], index)
 			if err != nil {
 				return nil, fmt.Errorf("decode obj child %q: %w", key, err)
 			}
-			node.Map[key] = child.NodeID()
+			node.Map[key] = child
 		}
 	}
 	index.Set(id, node)
@@ -466,15 +536,14 @@ func decodeVecNodeVerbose(id ID, data map[string]any, index *Index) (*VecNode, e
 			if err != nil {
 				return nil, err
 			}
-			childMap, ok := tuple[1].(map[string]any)
-			if !ok {
-				return nil, fmt.Errorf("vec entry value must be a node object")
+			if idx < 0 || idx > 255 {
+				return nil, ErrIndexOutOfRange
 			}
-			child, err := decodeNodeVerbose(childMap, index)
+			child, err := decodeChildVerbose(id, tuple[1], index)
 			if err != nil {
 				return nil, fmt.Errorf("decode vec child %d: %w", idx, err)
 			}
-			node.Map[idx] = child.NodeID()
+			node.Map[idx] = child
 		}
 	}
 	index.Set(id, node)
@@ -499,7 +568,7 @@ func decodeStrNodeVerbose(id ID, data map[string]any, index *Index) (*StrNode, e
 			}
 			c := &RGAChunk[string]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -545,7 +614,7 @@ func decodeBinNodeVerbose(id ID, data map[string]any, index *Index) (*BinNode, e
 			}
 			c := &RGAChunk[[]byte]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -588,7 +657,7 @@ func decodeArrNodeVerbose(id ID, data map[string]any, index *Index) (*ArrNode, e
 			}
 			c := &RGAChunk[[]ID]{ID: chunkID}
 			if spanRaw, ok := chunkMap["span"]; ok {
-				span, err := asInt(spanRaw)
+				span, err := decodeSpanVerbose(spanRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -601,15 +670,11 @@ func decodeArrNodeVerbose(id ID, data map[string]any, index *Index) (*ArrNode, e
 				}
 				ids := make([]ID, 0, len(elements))
 				for _, elemRaw := range elements {
-					elemMap, ok := elemRaw.(map[string]any)
-					if !ok {
-						return nil, fmt.Errorf("arr chunk element must be a node object")
-					}
-					child, err := decodeNodeVerbose(elemMap, index)
+					child, err := decodeChildVerbose(id, elemRaw, index)
 					if err != nil {
 						return nil, err
 					}
-					ids = append(ids, child.NodeID())
+					ids = append(ids, child)
 				}
 				c.Data = ids
 				c.Span = len(ids)

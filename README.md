@@ -172,6 +172,43 @@ for _, e := range events {
 }
 ```
 
+### Client and server
+
+Package `sync` connects clients to a central server that can refuse patches, for instance because a field is locked. Clients show their edits immediately and take back only what was refused.
+
+```go
+// Server
+server, err := sync.NewServerSession(crdt.NewServerModel(1), 0)
+policy := func(paths []observe.Path, p *crdt.Patch) error {
+    if slices.ContainsFunc(paths, lock.Overlaps) {
+        return fmt.Errorf("%w: field is locked", sync.ErrRejected) // final
+    }
+    return nil // any other error means "undecided"
+}
+persist := func(c sync.Commit) error { return store(c.Rev, c.Patch) } // before the commit takes effect
+commit, err := server.Submit(sessionID, patch, policy, persist)
+switch {
+case err == nil:                       // broadcast commit to all clients
+case errors.Is(err, sync.ErrRejected): // tell the author
+default:                               // undecided and unchanged, submit it again
+}
+
+// Changes by the server itself. A nil policy bypasses the checks.
+commit, err = server.Edit(func(tx *crdt.Tx) error { return tx.ObjSet(objID, "title", "New") }, policy, persist)
+
+// Client
+client := sync.NewClientSession(sessionID, snapshot, rev)
+patch, events, err := client.Edit(func(tx *crdt.Tx) error { return tx.StrInsertAt(strID, 0, "Hi") })
+events, err = client.Receive(commit)      // remote patch or confirmation of an own one
+discarded, err := client.Reject(patch.ID) // also drops edits that build on the patch
+```
+
+After a restart, load the last snapshot and pass the commits that you have stored: `sync.NewServerSession(model, rev, commits...)`. A client that did not hear back submits its patch again, and then gets the original answer. Rejections are not remembered across restarts.
+
+**Snapshots contain old values.** Replaced and deleted values stay in the document, because patches under way may still refer to them. Snapshots therefore grow with the number of edits, and everybody who loads one can read what was overwritten. To get rid of old values for good, create a new document from the view.
+
+Messages may be delayed, reordered and duplicated. Every client session needs a fresh random session ID. The package documentation explains the protocol and why the server keeps the IDs assigned by clients. `CausalBuffer` and `CheckDependencies` handle out-of-order patches without a server.
+
 ### Document API Reference
 
 | Method | Description |

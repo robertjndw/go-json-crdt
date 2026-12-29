@@ -506,22 +506,14 @@ func (d *Document) BinDelete(binID ID, spans []IDSpan) (*Patch, error) {
 // with a new session ID. Both documents share the same state but can be
 // edited independently and later merged.
 func (d *Document) Fork(newSessionID uint64) *Document {
-	newDoc := NewDocument(newSessionID)
-	// Copy the root
-	newDoc.model.Root.Value = d.model.Root.Value
-	// Copy all nodes from the index
-	for id, node := range d.model.Index.Nodes() {
-		newDoc.model.Index.Set(id, cloneNode(node))
-	}
-	// Set clock to be at least as advanced
-	newDoc.model.Clock.Seq = d.model.Clock.Seq
-	// Copy peer tracking
-	for sid, seq := range d.model.Peers {
-		newDoc.model.Peers[sid] = seq
-	}
-	// Record original session as a known peer
-	newDoc.model.Peers[d.model.Clock.SessionID] = d.model.Clock.Seq - 1
-	return newDoc
+	clock := NewClock(newSessionID) // panics if the ID is reserved
+	m := d.model.Clone()
+	// Record the original session as a known peer
+	m.Peers[d.model.Clock.SessionID] = d.model.Clock.Seq - 1
+	delete(m.Peers, newSessionID)
+	clock.Seq = d.model.Clock.Seq
+	m.Clock = clock
+	return NewDocumentFromModel(m)
 }
 
 // cloneNode creates a deep copy of a node.

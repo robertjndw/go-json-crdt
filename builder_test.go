@@ -270,6 +270,16 @@ func TestPatchRebase(t *testing.T) {
 	}
 }
 
+// The first patch has been delivered, so its nodes keep their IDs.
+func TestPatchRebaseKeepsOlderReferences(t *testing.T) {
+	clock := NewClock(0x10000)
+	strID := NewPatchFromClock(clock, []Operation{NewStrOp()}).ID
+	p := NewPatchFromClock(clock, []Operation{InsStrOp(strID, strID, "x")}).Rebase(100)
+	if op := p.Ops[0]; op.ID.Seq != 100 || op.Node != strID || op.Ref != strID {
+		t.Errorf("got %+v", op)
+	}
+}
+
 func TestPatchRebaseNoOp(t *testing.T) {
 	clock := NewClock(0x10000)
 	p := NewPatchFromClock(clock, []Operation{NewConOp(42)})

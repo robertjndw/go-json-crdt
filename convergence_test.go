@@ -1,9 +1,9 @@
 package crdt
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -423,22 +423,9 @@ func checkConvergence(t *testing.T, data []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, exp := encodeRoot(t, restored), encodeRoot(t, want); got != exp {
-		t.Fatalf("snapshot round trip changed the state\ngot  %s\nwant %s", got, exp)
+	if got := dumpModel(restored); got != wantDump {
+		t.Fatalf("snapshot round trip changed the state\ngot  %s\nwant %s", got, wantDump)
 	}
-}
-
-func encodeRoot(t *testing.T, m *Model) string {
-	t.Helper()
-	enc, err := EncodeModelVerbose(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(enc["root"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
 }
 
 func TestConvergenceRandom(t *testing.T) {
@@ -478,6 +465,36 @@ func mustPatch(p *Patch, err error) *Patch {
 		panic(err)
 	}
 	return p
+}
+
+// The lengths of the spans add up to 1<<64, which overflows to 0.
+func TestDeleteHugeSpans(t *testing.T) {
+	doc := NewDocument(MinSessionID)
+	strID, _, _ := doc.SetRootStr()
+	p, _ := doc.StrInsertAt(strID, 0, "abcd")
+	spans := []IDSpan{{ID: p.ID.Tick(1), Length: 2}}
+	for i := range uint64(2) {
+		spans = append(spans, IDSpan{ID: NewID(MinSessionID+1+i, 1), Length: math.MaxInt})
+	}
+	if err := doc.ApplyPatch(NewPatch(NewID(MinSessionID+9, 100), []Operation{DelOp(strID, spans)})); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.View(); got != "ad" {
+		t.Errorf("got %q", got)
+	}
+
+	at := func(seq uint64, length int) IDSpan { return IDSpan{ID: NewID(MinSessionID, seq), Length: length} }
+	for name, tc := range map[string]struct{ in, want []IDSpan }{
+		"adjacent":    {[]IDSpan{at(5, 2), at(1, 4)}, []IDSpan{at(1, 6)}},
+		"overlapping": {[]IDSpan{at(1, 4), at(3, 4)}, []IDSpan{at(1, 6)}},
+		"contained":   {[]IDSpan{at(1, 9), at(3, 4)}, []IDSpan{at(1, 9)}},
+		"apart":       {[]IDSpan{at(1, 1), at(3, 1), at(9, 0)}, []IDSpan{at(1, 1), at(3, 1)}},
+		"too long":    {[]IDSpan{at(1, math.MaxInt), at(5, math.MaxInt)}, []IDSpan{at(1, math.MaxInt), at(1+math.MaxInt, 4)}},
+	} {
+		if got := NormalizeSpans(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
 }
 
 func TestDeleteSpanOutOfSequenceOrder(t *testing.T) {
@@ -717,6 +734,32 @@ func TestDecodeModelKeepsEncoderAsPeer(t *testing.T) {
 // ============================================================
 // Benchmarks
 // ============================================================
+
+// The specification lets the root of an empty document point to con 0.0.
+func TestVerboseDecoderAcceptsVirtualConstant(t *testing.T) {
+	for _, value := range []string{`{"type":"con","id":[0,0]}`, `[0,0]`} {
+		m, err := UnmarshalModelVerbose([]byte(`{"time":[[65536,1]],"root":{"type":"val","id":[0,0],"value":`+value+`}}`), MinSessionID)
+		if err != nil || !IsUndefined(m.View()) || m.Index.Len() != 0 {
+			t.Errorf("%s: got %v", value, err)
+		}
+	}
+}
+
+func TestVerboseDecoderRejectsInvalidModels(t *testing.T) {
+	for name, node := range map[string]string{
+		"cycle":            `{"type":"val","id":[65536,1],"value":[65536,1]}`,
+		"older child":      `{"type":"obj","id":[65536,5],"map":{"a":{"type":"con","id":[65536,4],"value":1}}}`,
+		"object 0.0":       `{"type":"obj","id":[0,0],"map":{"a":[0,0]}}`,
+		"negative span":    `{"type":"str","id":[65536,1],"chunks":[{"id":[65536,2],"span":-1}]}`,
+		"negative index":   `{"type":"vec","id":[65536,1],"entries":[[-1,[65536,2]]]}`,
+		"index beyond 255": `{"type":"vec","id":[65536,1],"entries":[[256,[65536,2]]]}`,
+	} {
+		doc := `{"time":[[65536,9]],"root":{"type":"val","id":[0,0],"value":` + node + `}}`
+		if m, err := UnmarshalModelVerbose([]byte(doc), MinSessionID); err == nil {
+			t.Errorf("%s: accepted as %v", name, m.Root)
+		}
+	}
+}
 
 // ns/op must not depend on the number of nodes in the document.
 func BenchmarkModelApply(b *testing.B) {
